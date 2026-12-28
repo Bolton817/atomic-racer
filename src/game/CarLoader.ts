@@ -1,0 +1,702 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type {
+  CarDefinition,
+  PaintSwatch,
+  UnderglowSwatch,
+  VehicleVisualState,
+} from '../types/game';
+import { CarModel } from './CarModel';
+
+const TARGET_LENGTH_UNITS = 4.4;
+const WHEEL_NAME_RE = /wheel|tire|rim/i;
+const SPARE_NAME_RE = /spare/i;
+const PAINT_EXCLUDE_RE =
+  /wheel|tire|rim|glass|window|windshield|light|lamp|exhaust|chrome|interior|plate|grille/i;
+
+export const PAINT_SWATCHES: readonly PaintSwatch[] = [
+  { id: 'stock', name: 'Stock', hex: 'stock', swatchColor: 'linear-gradient(135deg, #94a3b8 0%, #334155 50%, #e2e8f0 100%)' },
+  { id: 'atomic_red', name: 'Atomic Red', hex: '#dc2626', swatchColor: '#dc2626' },
+  { id: 'nairobi_gold', name: 'Nairobi Gold', hex: '#eab308', swatchColor: '#eab308' },
+  { id: 'midnight_blue', name: 'Midnight Blue', hex: '#1d4ed8', swatchColor: '#1d4ed8' },
+  { id: 'stealth_matte', name: 'Stealth Matte', hex: '#1f2937', swatchColor: '#1f2937', isMatte: true },
+  { id: 'emerald', name: 'Emerald', hex: '#059669', swatchColor: '#059669' },
+  { id: 'pearl_white', name: 'Pearl White', hex: '#f1f5f9', swatchColor: '#f1f5f9' },
+  { id: 'sunset_orange', name: 'Sunset Orange', hex: '#f97316', swatchColor: '#f97316' },
+];
+
+export const UNDERGLOW_SWATCHES: readonly UnderglowSwatch[] = [
+  { id: 'none', name: 'None', hex: 'none', price: 0 },
+  { id: 'cyan', name: 'Atomic Cyan', hex: '#22d3ee', price: 750 },
+  { id: 'magenta', name: 'Neon Magenta', hex: '#e879f9', price: 750 },
+  { id: 'gold', name: 'Nairobi Gold', hex: '#f59e0b', price: 750 },
+  { id: 'acid_green', name: 'Acid Green', hex: '#84cc16', price: 750 },
+  { id: 'crimson', name: 'Crimson Red', hex: '#ef4444', price: 750 },
+  { id: 'ultraviolet', name: 'Ultraviolet', hex: '#8b5cf6', price: 750 },
+];
+
+interface SparkParticle {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+const loader = new GLTFLoader();
+const sceneCache = new Map<string, Promise<THREE.Group>>();
+let sharedUnderglowTexture: THREE.CanvasTexture | null = null;
+
+function getUnderglowTexture(): THREE.CanvasTexture {
+  if (sharedUnderglowTexture) return sharedUnderglowTexture;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(128, 128, 16, 128, 128, 126);
+  grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+  grad.addColorStop(0.45, 'rgba(255,255,255,0.52)');
+  grad.addColorStop(0.75, 'rgba(255,255,255,0.16)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  sharedUnderglowTexture = new THREE.CanvasTexture(canvas);
+  return sharedUnderglowTexture;
+}
+
+function loadGlbScene(modelPath: string): Promise<THREE.Group> {
+  const encodedUrl = encodeURI(modelPath);
+  const existing = sceneCache.get(encodedUrl);
+  if (existing) return existing;
+
+  const promise = new Promise<THREE.Group>((resolve, reject) => {
+    loader.load(
+      encodedUrl,
+      (gltf) => resolve(gltf.scene),
+      undefined,
+      (err) => {
+        sceneCache.delete(encodedUrl);
+        reject(err);
+      }
+    );
+  });
+
+  sceneCache.set(encodedUrl, promise);
+  return promise;
+}
+
+function hasExcludedAncestor(obj: THREE.Object3D, stopAt: THREE.Object3D): boolean {
+  let curr: THREE.Object3D | null = obj;
+  while (curr && curr !== stopAt) {
+    if (curr.name && PAINT_EXCLUDE_RE.test(curr.name)) return true;
+    curr = curr.parent;
+  }
+  return false;
+}
+
+function shouldSkipMaterialForPaint(material: THREE.Material): boolean {
+  if (material.name && PAINT_EXCLUDE_RE.test(material.name)) return true;
+  if (material.transparent && material.opacity < 0.92) return true;
+
+  if ('emissive' in material && material.emissive instanceof THREE.Color) {
+    const emissiveStrength =
+      'emissiveIntensity' in material && typeof material.emissiveIntensity === 'number'
+        ? material.emissiveIntensity
+        : 1;
+    const eLum =
+      (material.emissive.r * 0.2126 +
+        material.emissive.g * 0.7152 +
+        material.emissive.b * 0.0722) *
+      emissiveStrength;
+    if (eLum > 0.25) return true;
+  }
+
+  const hasMap = 'map' in material && Boolean(material.map);
+  if (!hasMap && 'color' in material && material.color instanceof THREE.Color) {
+    const lum =
+      material.color.r * 0.2126 + material.color.g * 0.7152 + material.color.b * 0.0722;
+    if (lum < 0.045) return true;
+  }
+
+  return false;
+}
+
+function disposePaintClones(mesh: THREE.Mesh): void {
+  const previous = mesh.userData.__paintClonedMaterials as THREE.Material[] | undefined;
+  if (!previous) return;
+  for (const m of previous) m.dispose();
+  delete mesh.userData.__paintClonedMaterials;
+}
+
+export function applyCarPaint(root: THREE.Object3D, hexColor: string): void {
+  const normalized = (hexColor || 'stock').trim().toLowerCase();
+  const isStock = normalized === 'stock' || normalized === '';
+  const swatch = PAINT_SWATCHES.find((s) => s.hex.toLowerCase() === normalized);
+  const isMatte = swatch?.isMatte ?? normalized === '#1f2937';
+  const paintColor = isStock ? null : new THREE.Color(normalized);
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+
+    if (!obj.userData.__originalMaterial) {
+      obj.userData.__originalMaterial = obj.material;
+    }
+
+    const originalMat = obj.userData.__originalMaterial as THREE.Material | THREE.Material[];
+    disposePaintClones(obj);
+
+    if (isStock || !paintColor) {
+      obj.material = originalMat;
+      return;
+    }
+
+    if (hasExcludedAncestor(obj, root)) {
+      obj.material = originalMat;
+      return;
+    }
+
+    const clonedList: THREE.Material[] = [];
+    const paintOne = (mat: THREE.Material): THREE.Material => {
+      if (shouldSkipMaterialForPaint(mat)) return mat;
+      const cloned = mat.clone();
+      clonedList.push(cloned);
+
+      if ('color' in cloned && cloned.color instanceof THREE.Color) {
+        cloned.color.copy(paintColor);
+      }
+      if (cloned instanceof THREE.MeshStandardMaterial || cloned instanceof THREE.MeshPhysicalMaterial) {
+        cloned.metalness = isMatte ? 0.2 : 0.56;
+        cloned.roughness = isMatte ? 0.78 : 0.24;
+      }
+      return cloned;
+    };
+
+    obj.material = Array.isArray(originalMat) ? originalMat.map(paintOne) : paintOne(originalMat);
+    if (clonedList.length > 0) {
+      obj.userData.__paintClonedMaterials = clonedList;
+    }
+  });
+}
+
+export async function createGhostCarRig(carDef: CarDefinition): Promise<THREE.Group | null> {
+  try {
+    const cachedScene = await loadGlbScene(carDef.modelPath);
+    const cloned = cachedScene.clone(true);
+
+    const root = new THREE.Group();
+    const orientGroup = new THREE.Group();
+    orientGroup.add(cloned);
+    orientGroup.rotation.y = carDef.rotationOffsetY ?? 0;
+    orientGroup.updateMatrixWorld(true);
+
+    const rawBox = new THREE.Box3().setFromObject(orientGroup);
+    const rawSize = rawBox.getSize(new THREE.Vector3());
+    const scale = TARGET_LENGTH_UNITS / Math.max(rawSize.x, rawSize.z, 0.001);
+    orientGroup.scale.setScalar(scale);
+    orientGroup.updateMatrixWorld(true);
+
+    const scaledBox = new THREE.Box3().setFromObject(orientGroup);
+    const center = scaledBox.getCenter(new THREE.Vector3());
+    orientGroup.position.x -= center.x;
+    orientGroup.position.z -= center.z;
+    orientGroup.position.y -= scaledBox.min.y;
+
+    const ghostMat = new THREE.MeshBasicMaterial({
+      color: '#22d3ee',
+      transparent: true,
+      opacity: 0.35,
+      depthWrite: false,
+      wireframe: true,
+    });
+
+    cloned.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.material = ghostMat;
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+      }
+    });
+
+    root.add(orientGroup);
+    root.userData.__ghostMaterial = ghostMat;
+    return root;
+  } catch (err) {
+    console.warn(`[CarLoader] Failed to create ghost rig for "${carDef.name}":`, err);
+    return null;
+  }
+}
+
+export interface CarVisualOptions {
+  tintHex?: string;
+  paintHex?: string;
+  underglowHex?: string;
+  enableUnderglowLight?: boolean;
+}
+
+export class CarVisual {
+  public readonly root = new THREE.Group();
+  public readonly ready: Promise<void>;
+  private readonly chassisGroup = new THREE.Group();
+  private readonly sparkGroup = new THREE.Group();
+
+  private fallbackCar: CarModel | null = null;
+  private glbRoot: THREE.Object3D | null = null;
+  private glbLoaded = false;
+  private disposed = false;
+  private currentPaintHex = 'stock';
+  private currentUnderglowHex = 'none';
+  private readonly enableUnderglowLight: boolean;
+  private underglowLightAllowed = true;
+
+  private underglowMesh: THREE.Mesh | null = null;
+  private underglowMat: THREE.MeshBasicMaterial | null = null;
+  private underglowLight: THREE.PointLight | null = null;
+
+  private readonly frontWheelSteerPivots: THREE.Group[] = [];
+  private readonly wheelSpinPivots: THREE.Group[] = [];
+  private readonly nitroFlames: THREE.Group[] = [];
+  private readonly sparkPool: SparkParticle[] = [];
+  private readonly extraDisposables: Array<{ dispose: () => void }> = [];
+  private readonly clonedMaterials: THREE.Material[] = [];
+
+  private wheelSpinAngle = 0;
+  private currentRoll = 0;
+  private currentPitch = 0;
+  private flameClock = 0;
+  private sparkSpawnTimer = 0;
+
+  constructor(carDef: CarDefinition, options: CarVisualOptions = {}) {
+    this.currentPaintHex = options.paintHex || 'stock';
+    this.currentUnderglowHex = options.underglowHex || 'none';
+    this.enableUnderglowLight = Boolean(options.enableUnderglowLight);
+
+    this.root.add(this.chassisGroup);
+    this.root.add(this.sparkGroup);
+
+    this.fallbackCar = new CarModel();
+    this.root.add(this.fallbackCar.root);
+
+    this.initUnderglow(2.2, 4.4);
+    this.initSparkPool();
+    this.ready = this.attachGlb(carDef, options.tintHex);
+  }
+
+  public getChassisPitch(): number {
+    return this.currentPitch;
+  }
+
+  public getChassisRoll(): number {
+    return this.currentRoll;
+  }
+
+  public setPaint(hexColor: string): void {
+    this.currentPaintHex = hexColor || 'stock';
+    if (this.glbRoot) {
+      applyCarPaint(this.glbRoot, this.currentPaintHex);
+    }
+  }
+
+  public setUnderglow(hexColor: string): void {
+    this.currentUnderglowHex = (hexColor || 'none').trim().toLowerCase();
+    const active = this.currentUnderglowHex !== 'none' && this.currentUnderglowHex !== '';
+
+    if (this.underglowMesh && this.underglowMat) {
+      this.underglowMesh.visible = active;
+      if (active) {
+        this.underglowMat.color.set(this.currentUnderglowHex);
+      }
+    }
+    if (this.underglowLight) {
+      this.underglowLight.visible = active && this.underglowLightAllowed;
+      if (active) {
+        this.underglowLight.color.set(this.currentUnderglowHex);
+      }
+    }
+  }
+
+  public setUnderglowLightEnabled(enabled: boolean): void {
+    this.underglowLightAllowed = enabled;
+    if (this.underglowLight) {
+      const active = this.currentUnderglowHex !== 'none' && this.currentUnderglowHex !== '';
+      this.underglowLight.visible = active && this.underglowLightAllowed;
+    }
+  }
+
+  private initUnderglow(width: number, length: number): void {
+    const geo = new THREE.PlaneGeometry(width * 1.48, length * 1.24);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      map: getUnderglowTexture(),
+      color: '#22d3ee',
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.y = 0.05;
+    mesh.visible = false;
+    this.root.add(mesh);
+
+    this.underglowMesh = mesh;
+    this.underglowMat = mat;
+    this.extraDisposables.push(geo, mat);
+
+    if (this.enableUnderglowLight) {
+      const light = new THREE.PointLight('#22d3ee', 2.4, 6.8, 2);
+      light.position.set(0, 0.32, 0);
+      light.visible = false;
+      this.root.add(light);
+      this.underglowLight = light;
+    }
+
+    this.setUnderglow(this.currentUnderglowHex);
+  }
+
+  private async attachGlb(carDef: CarDefinition, tintHex?: string): Promise<void> {
+    try {
+      const cachedScene = await loadGlbScene(carDef.modelPath);
+      if (this.disposed) return;
+
+      const cloned = cachedScene.clone(true);
+      const orientGroup = new THREE.Group();
+      orientGroup.add(cloned);
+      orientGroup.rotation.y = carDef.rotationOffsetY ?? 0;
+      orientGroup.updateMatrixWorld(true);
+
+      const rawBox = new THREE.Box3().setFromObject(orientGroup);
+      const rawSize = rawBox.getSize(new THREE.Vector3());
+      const uniformScale = TARGET_LENGTH_UNITS / Math.max(rawSize.x, rawSize.z, 0.001);
+      orientGroup.scale.setScalar(uniformScale);
+      orientGroup.updateMatrixWorld(true);
+
+      const scaledBox = new THREE.Box3().setFromObject(orientGroup);
+      const center = scaledBox.getCenter(new THREE.Vector3());
+      orientGroup.position.x -= center.x;
+      orientGroup.position.z -= center.z;
+      orientGroup.position.y -= scaledBox.min.y;
+      orientGroup.updateMatrixWorld(true);
+
+      const tintColor = tintHex ? new THREE.Color(tintHex) : null;
+      cloned.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+          if (tintColor) {
+            if (Array.isArray(obj.material)) {
+              obj.material = obj.material.map((m) => this.cloneAndTintMaterial(m, tintColor));
+            } else if (obj.material) {
+              obj.material = this.cloneAndTintMaterial(obj.material, tintColor);
+            }
+          }
+          obj.userData.__originalMaterial = obj.material;
+        }
+      });
+
+      this.chassisGroup.add(orientGroup);
+      this.chassisGroup.updateMatrixWorld(true);
+      this.glbRoot = cloned;
+
+      const finalBox = new THREE.Box3().setFromObject(this.chassisGroup);
+      const finalSize = finalBox.getSize(new THREE.Vector3());
+
+      // Match underglow plane tightly to loaded GLB footprint
+      if (this.underglowMesh) {
+        this.underglowMesh.scale.set(
+          Math.max(0.75, (finalSize.x * 1.48) / (2.2 * 1.48)),
+          1,
+          Math.max(0.75, (finalSize.z * 1.24) / (4.4 * 1.24))
+        );
+      }
+
+      this.setupWheels(cloned, finalSize);
+
+      if (this.currentPaintHex && this.currentPaintHex !== 'stock') {
+        applyCarPaint(cloned, this.currentPaintHex);
+      }
+
+      this.attachContactShadow(finalSize.x, finalSize.z);
+      this.attachNitroFlames(finalBox, finalSize);
+
+      if (this.fallbackCar) {
+        this.root.remove(this.fallbackCar.root);
+        this.fallbackCar.dispose();
+        this.fallbackCar = null;
+      }
+
+      this.glbLoaded = true;
+    } catch (err) {
+      if (!this.disposed) {
+        console.warn(
+          `[CarLoader] Failed to load GLB "${carDef.name}" (${carDef.modelPath}), using procedural fallback.`,
+          err
+        );
+      }
+    }
+  }
+
+  private cloneAndTintMaterial(material: THREE.Material, tint: THREE.Color): THREE.Material {
+    const cloned = material.clone();
+    this.clonedMaterials.push(cloned);
+    if ('color' in cloned && cloned.color instanceof THREE.Color) {
+      cloned.color.lerp(tint, 0.35);
+    }
+    return cloned;
+  }
+
+  private setupWheels(clonedRoot: THREE.Object3D, carSize: THREE.Vector3): void {
+    const candidates: THREE.Object3D[] = [];
+    const matchedSet = new Set<THREE.Object3D>();
+
+    clonedRoot.traverse((obj) => {
+      if (obj === clonedRoot || !obj.name) return;
+      if (!WHEEL_NAME_RE.test(obj.name) || SPARE_NAME_RE.test(obj.name)) return;
+
+      let ancestor = obj.parent;
+      while (ancestor && ancestor !== clonedRoot) {
+        if (matchedSet.has(ancestor)) return;
+        ancestor = ancestor.parent;
+      }
+
+      let hasMesh = false;
+      obj.traverse((child) => {
+        if (child instanceof THREE.Mesh) hasMesh = true;
+      });
+      if (!hasMesh) return;
+
+      matchedSet.add(obj);
+      candidates.push(obj);
+    });
+
+    if (candidates.length === 0) return;
+
+    const invChassis = new THREE.Matrix4().copy(this.chassisGroup.matrixWorld).invert();
+    const wheelBox = new THREE.Box3();
+    const wheelCenter = new THREE.Vector3();
+    const wheelSize = new THREE.Vector3();
+
+    for (const wheelObj of candidates) {
+      wheelBox.setFromObject(wheelObj);
+      if (wheelBox.isEmpty()) continue;
+
+      wheelBox.applyMatrix4(invChassis);
+      wheelBox.getCenter(wheelCenter);
+      wheelBox.getSize(wheelSize);
+
+      const steerPivot = new THREE.Group();
+      steerPivot.position.copy(wheelCenter);
+      this.chassisGroup.add(steerPivot);
+
+      const spinPivot = new THREE.Group();
+      steerPivot.add(spinPivot);
+
+      this.chassisGroup.updateMatrixWorld(true);
+      spinPivot.attach(wheelObj);
+
+      this.wheelSpinPivots.push(spinPivot);
+
+      const isFront = wheelCenter.z < -0.1;
+      const isSingleWheel = wheelSize.x < carSize.x * 0.55;
+      if (isFront && isSingleWheel) {
+        this.frontWheelSteerPivots.push(steerPivot);
+      }
+    }
+  }
+
+  private attachContactShadow(width: number, length: number): void {
+    const shadowGeo = new THREE.PlaneGeometry(width * 1.08, length * 1.06);
+    shadowGeo.rotateX(-Math.PI / 2);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: '#000000',
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+    shadowMesh.position.y = 0.038;
+    this.root.add(shadowMesh);
+    this.extraDisposables.push(shadowGeo, shadowMat);
+  }
+
+  private attachNitroFlames(finalBox: THREE.Box3, finalSize: THREE.Vector3): void {
+    const outerFlameMat = new THREE.MeshBasicMaterial({
+      color: '#0ea5e9',
+      transparent: true,
+      opacity: 0.86,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const coreFlameMat = new THREE.MeshBasicMaterial({
+      color: '#e0f2fe',
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    const outerFlameGeo = new THREE.ConeGeometry(0.16, 1.4, 10);
+    outerFlameGeo.rotateX(Math.PI / 2);
+    outerFlameGeo.translate(0, 0, 0.7);
+
+    const coreFlameGeo = new THREE.ConeGeometry(0.09, 0.85, 8);
+    coreFlameGeo.rotateX(Math.PI / 2);
+    coreFlameGeo.translate(0, 0, 0.42);
+
+    this.extraDisposables.push(outerFlameMat, coreFlameMat, outerFlameGeo, coreFlameGeo);
+
+    const exhaustX = Math.min(0.46, finalSize.x * 0.24);
+    const exhaustY = Math.max(0.26, Math.min(0.44, finalSize.y * 0.26));
+    const exhaustZ = finalBox.max.z + 0.04;
+
+    for (const side of [-1, 1]) {
+      const flameGroup = new THREE.Group();
+      flameGroup.position.set(side * exhaustX, exhaustY, exhaustZ);
+      flameGroup.visible = false;
+
+      const outer = new THREE.Mesh(outerFlameGeo, outerFlameMat);
+      const core = new THREE.Mesh(coreFlameGeo, coreFlameMat);
+      flameGroup.add(outer, core);
+
+      this.chassisGroup.add(flameGroup);
+      this.nitroFlames.push(flameGroup);
+    }
+  }
+
+  private initSparkPool(): void {
+    const sparkGeo = new THREE.BoxGeometry(0.08, 0.08, 0.24);
+    const sparkMat = new THREE.MeshBasicMaterial({ color: '#fde047' });
+    this.extraDisposables.push(sparkGeo, sparkMat);
+
+    for (let i = 0; i < 14; i++) {
+      const mesh = new THREE.Mesh(sparkGeo, sparkMat);
+      mesh.visible = false;
+      this.sparkGroup.add(mesh);
+      this.sparkPool.push({
+        mesh,
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 0.24,
+      });
+    }
+  }
+
+  public update(state: VehicleVisualState, dt: number): void {
+    if (!this.glbLoaded && this.fallbackCar) {
+      this.fallbackCar.update(
+        {
+          ...state,
+          speedKmh: 0,
+          speedMs: 0,
+          gear: 1,
+          rpmNormalized: 0,
+          nitroNormalized: 1,
+          isDrifting: false,
+          driftAngle: 0,
+          trackProgress: 0,
+          lap: 1,
+          currentLapTimeMs: 0,
+          bestLapTimeMs: null,
+          lastLapTimeMs: null,
+        },
+        dt
+      );
+      return;
+    }
+
+    this.root.position.copy(state.position);
+    this.root.rotation.y = state.heading;
+
+    this.wheelSpinAngle -= state.wheelSpinDelta;
+    for (const spinPivot of this.wheelSpinPivots) {
+      spinPivot.rotation.x = this.wheelSpinAngle;
+    }
+    for (const steerPivot of this.frontWheelSteerPivots) {
+      steerPivot.rotation.y = -state.steerAngle;
+    }
+
+    const mergedBoost = this.wheelSpinPivots.length === 0 ? 1.35 : 1.0;
+    const targetRoll = THREE.MathUtils.clamp(
+      -state.lateralAccel * 0.0085 * mergedBoost,
+      -0.11,
+      0.11
+    );
+    const targetPitch = THREE.MathUtils.clamp(
+      state.longitudinalAccel * 0.0038 * mergedBoost,
+      -0.065,
+      0.065
+    );
+    const damp = 1 - Math.exp(-10 * dt);
+    this.currentRoll = THREE.MathUtils.lerp(this.currentRoll, targetRoll, damp);
+    this.currentPitch = THREE.MathUtils.lerp(this.currentPitch, targetPitch, damp);
+
+    this.chassisGroup.rotation.z = this.currentRoll;
+    this.chassisGroup.rotation.x = this.currentPitch;
+
+    this.flameClock += dt * 42;
+    for (let i = 0; i < this.nitroFlames.length; i++) {
+      const flame = this.nitroFlames[i];
+      flame.visible = state.isNitroActive;
+      if (state.isNitroActive) {
+        const flicker = 0.88 + Math.sin(this.flameClock + i * 2.1) * 0.28;
+        flame.scale.set(0.95 + flicker * 0.14, 0.95 + flicker * 0.14, flicker * 1.18);
+      }
+    }
+
+    this.sparkSpawnTimer = Math.max(0, this.sparkSpawnTimer - dt);
+    if (state.wallImpactIntensity > 0.14 && this.sparkSpawnTimer <= 0) {
+      this.spawnSparks(state.wallImpactSide, state.wallImpactIntensity);
+      this.sparkSpawnTimer = 0.032;
+    }
+
+    for (const p of this.sparkPool) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.vel.y -= 12 * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.mesh.scale.setScalar(p.life / p.maxLife);
+    }
+  }
+
+  private spawnSparks(side: number, intensity: number): void {
+    const dir = side === 0 ? 1 : side;
+    let spawned = 0;
+    for (const p of this.sparkPool) {
+      if (p.life > 0) continue;
+      p.life = 0.16 + Math.random() * 0.14;
+      p.maxLife = p.life;
+      p.mesh.visible = true;
+      p.mesh.position.set(dir * 0.96, 0.44 + Math.random() * 0.2, -0.4 + Math.random() * 1.4);
+      p.vel.set(
+        -dir * (1.2 + Math.random() * 2.5),
+        1.8 + Math.random() * 2.6,
+        2.5 + Math.random() * 4.0 * intensity
+      );
+      spawned++;
+      if (spawned >= 3) break;
+    }
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    if (this.fallbackCar) {
+      this.fallbackCar.dispose();
+      this.fallbackCar = null;
+    }
+    if (this.glbRoot) {
+      this.glbRoot.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          disposePaintClones(obj);
+        }
+      });
+      this.glbRoot = null;
+    }
+    for (const mat of this.clonedMaterials) mat.dispose();
+    this.clonedMaterials.length = 0;
+    for (const d of this.extraDisposables) d.dispose();
+    this.extraDisposables.length = 0;
+  }
+}
