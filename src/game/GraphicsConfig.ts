@@ -32,7 +32,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPreset> = {
   medium: {
     quality: 'medium',
     label: 'MEDIUM',
-    maxPixelRatio: 1.5,
+    maxPixelRatio: 1.25,
     shadowsEnabled: true,
     shadowType: THREE.PCFShadowMap,
     shadowMapSize: 1024,

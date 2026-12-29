@@ -71,18 +71,22 @@
 }
 
 .hud-panel {
-  background: linear-gradient(135deg, rgba(11, 14, 20, 0.72), rgba(18, 24, 38, 0.58));
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: linear-gradient(135deg, rgba(10, 14, 24, 0.84), rgba(15, 22, 36, 0.78));
+  border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
 .hud-control-btn {
-  background: rgba(11, 14, 20, 0.48);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  border: 1.5px solid rgba(255, 255, 255, 0.24);
+  background: rgba(10, 14, 24, 0.74);
+  border: 1.5px solid rgba(255, 255, 255, 0.26);
   transition: transform 80ms ease-out, background-color 80ms ease-out, border-color 80ms ease-out;
+}
+
+.rpm-bar-normal {
+  background: linear-gradient(90deg, #38bdf8, #f59e0b);
+}
+
+.rpm-bar-redline {
+  background: linear-gradient(90deg, #f59e0b, #ef4444);
 }
 
 .hud-control-btn.is-active {

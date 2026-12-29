@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { CarDefinition, GhostKeyframe, GhostRecording } from '../types/game';
-import { createGhostCarRig } from './CarLoader';
+import { createGhostCarRig, disposeGhostCarRig } from './CarLoader';
 
 const SAMPLE_INTERVAL_MS = 100; // 10 Hz
 const MAX_KEYFRAMES = 3000;
@@ -26,6 +26,7 @@ export class GhostManager {
 
   private ghostMesh: THREE.Group | null = null;
   private ghostLoadToken = 0;
+  private splitCursor = 0;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -43,6 +44,7 @@ export class GhostManager {
     this.trackId = trackId;
     this.recordingFrames = [];
     this.nextSampleTimeMs = 0;
+    this.splitCursor = 0;
     this.clearMesh();
 
     if (!active) {
@@ -67,6 +69,7 @@ export class GhostManager {
   public resetLapRecording(): void {
     this.recordingFrames = [];
     this.nextSampleTimeMs = 0;
+    this.splitCursor = 0;
   }
 
   public recordSample(
@@ -169,21 +172,56 @@ export class GhostManager {
     if (playerProgress < 0.02 || playerProgress > 0.99) return null;
 
     const frames = this.playback.frames;
-    let ghostTimeMs: number | null = null;
-    for (let i = 0; i < frames.length - 1; i++) {
-      const p0 = frames[i][1];
-      const p1 = frames[i + 1][1];
-      // Skip wrap-around jump
-      if (p1 < p0 || p1 - p0 > 0.25) continue;
-      if (playerProgress >= p0 && playerProgress <= p1) {
-        const span = Math.max(0.0001, p1 - p0);
-        const alpha = (playerProgress - p0) / span;
-        ghostTimeMs = frames[i][0] + (frames[i + 1][0] - frames[i][0]) * alpha;
+    const maxIdx = frames.length - 2;
+    if (this.splitCursor > maxIdx || this.splitCursor < 0) {
+      this.splitCursor = 0;
+    }
+
+    // If progress moved behind the cached cursor, binary-search or reset cursor
+    if (frames[this.splitCursor][1] > playerProgress) {
+      if (playerProgress < frames[0][1]) {
+        return null;
+      }
+      let lo = 0;
+      let hi = this.splitCursor;
+      let found = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (frames[mid][1] <= playerProgress) {
+          found = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      this.splitCursor = found;
+    }
+
+    // Monotonic advance skipping wrap-around jumps
+    while (this.splitCursor < maxIdx) {
+      const p0 = frames[this.splitCursor][1];
+      const p1 = frames[this.splitCursor + 1][1];
+      if (p1 < p0 || p1 - p0 > 0.25) {
+        this.splitCursor++;
+        continue;
+      }
+      if (playerProgress > p1) {
+        this.splitCursor++;
+      } else {
         break;
       }
     }
 
-    if (ghostTimeMs === null) return null;
+    const p0 = frames[this.splitCursor][1];
+    const p1 = frames[this.splitCursor + 1][1];
+    if (p1 < p0 || p1 - p0 > 0.25 || playerProgress < p0 || playerProgress > p1) {
+      return null;
+    }
+
+    const span = Math.max(0.0001, p1 - p0);
+    const alpha = (playerProgress - p0) / span;
+    const ghostTimeMs =
+      frames[this.splitCursor][0] + (frames[this.splitCursor + 1][0] - frames[this.splitCursor][0]) * alpha;
     return (currentLapTimeMs - ghostTimeMs) / 1000;
   }
 
@@ -203,8 +241,7 @@ export class GhostManager {
   }
 
   private disposeRig(rig: THREE.Group): void {
-    const mat = rig.userData?.__ghostMaterial as THREE.Material | undefined;
-    if (mat) mat.dispose();
+    disposeGhostCarRig(rig);
   }
 
   private loadRecording(trackId: string): GhostRecording | null {

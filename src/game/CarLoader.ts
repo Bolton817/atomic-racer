@@ -42,9 +42,151 @@ interface SparkParticle {
   maxLife: number;
 }
 
+const MAX_CACHED_CARS = 6;
+
+interface CarCacheEntry {
+  url: string;
+  promise: Promise<THREE.Group>;
+  scene: THREE.Group | null;
+  refCount: number;
+  lastUsed: number;
+  evicted: boolean;
+}
+
 const loader = new GLTFLoader();
-const sceneCache = new Map<string, Promise<THREE.Group>>();
+const sceneCache = new Map<string, CarCacheEntry>();
+let lruClock = 0;
 let sharedUnderglowTexture: THREE.CanvasTexture | null = null;
+
+function disposeGlbResources(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.geometry) geometries.add(obj.geometry);
+    const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+    for (const mat of mats) {
+      materials.add(mat);
+      for (const value of Object.values(mat)) {
+        if (value instanceof THREE.Texture) {
+          textures.add(value);
+        }
+      }
+    }
+  });
+
+  for (const tex of textures) tex.dispose();
+  for (const mat of materials) mat.dispose();
+  for (const geo of geometries) geo.dispose();
+}
+
+function evictUnusedCars(): void {
+  while (sceneCache.size > MAX_CACHED_CARS) {
+    let victim: CarCacheEntry | null = null;
+    for (const entry of sceneCache.values()) {
+      if (entry.refCount > 0) continue;
+      if (!victim || entry.lastUsed < victim.lastUsed) {
+        victim = entry;
+      }
+    }
+    if (!victim) break;
+
+    sceneCache.delete(victim.url);
+    victim.evicted = true;
+    if (victim.scene) {
+      disposeGlbResources(victim.scene);
+      victim.scene = null;
+    }
+  }
+}
+
+function acquireResolvedCarScene(modelPath: string): THREE.Group | null {
+  const encodedUrl = encodeURI(modelPath);
+  const entry = sceneCache.get(encodedUrl);
+  if (!entry || !entry.scene || entry.evicted) return null;
+  entry.refCount++;
+  entry.lastUsed = ++lruClock;
+  return entry.scene;
+}
+
+function acquireCarSceneAsync(modelPath: string): Promise<THREE.Group> {
+  const encodedUrl = encodeURI(modelPath);
+  const existing = sceneCache.get(encodedUrl);
+  if (existing && !existing.evicted) {
+    existing.refCount++;
+    existing.lastUsed = ++lruClock;
+    return existing.promise;
+  }
+
+  let entry!: CarCacheEntry;
+  const promise = new Promise<THREE.Group>((resolve, reject) => {
+    loader.load(
+      encodedUrl,
+      (gltf) => {
+        if (entry.evicted) {
+          disposeGlbResources(gltf.scene);
+          resolve(gltf.scene);
+          return;
+        }
+        entry.scene = gltf.scene;
+        entry.lastUsed = ++lruClock;
+        evictUnusedCars();
+        resolve(gltf.scene);
+      },
+      undefined,
+      (err) => {
+        entry.refCount = Math.max(0, entry.refCount - 1);
+        if (sceneCache.get(encodedUrl) === entry) {
+          sceneCache.delete(encodedUrl);
+        }
+        entry.evicted = true;
+        reject(err);
+      }
+    );
+  });
+
+  entry = {
+    url: encodedUrl,
+    promise,
+    scene: null,
+    refCount: 1,
+    lastUsed: ++lruClock,
+    evicted: false,
+  };
+  sceneCache.set(encodedUrl, entry);
+  evictUnusedCars();
+  return promise;
+}
+
+function releaseCarScene(modelPath: string): void {
+  const encodedUrl = encodeURI(modelPath);
+  const entry = sceneCache.get(encodedUrl);
+  if (!entry) return;
+  entry.refCount = Math.max(0, entry.refCount - 1);
+  entry.lastUsed = ++lruClock;
+  evictUnusedCars();
+}
+
+export function getCarCacheSize(): number {
+  return sceneCache.size;
+}
+
+export function clearCarCache(): void {
+  for (const entry of sceneCache.values()) {
+    entry.evicted = true;
+    if (entry.scene) {
+      disposeGlbResources(entry.scene);
+      entry.scene = null;
+    }
+  }
+  sceneCache.clear();
+  if (sharedUnderglowTexture) {
+    sharedUnderglowTexture.dispose();
+    sharedUnderglowTexture = null;
+  }
+}
 
 function getUnderglowTexture(): THREE.CanvasTexture {
   if (sharedUnderglowTexture) return sharedUnderglowTexture;
@@ -62,27 +204,6 @@ function getUnderglowTexture(): THREE.CanvasTexture {
 
   sharedUnderglowTexture = new THREE.CanvasTexture(canvas);
   return sharedUnderglowTexture;
-}
-
-function loadGlbScene(modelPath: string): Promise<THREE.Group> {
-  const encodedUrl = encodeURI(modelPath);
-  const existing = sceneCache.get(encodedUrl);
-  if (existing) return existing;
-
-  const promise = new Promise<THREE.Group>((resolve, reject) => {
-    loader.load(
-      encodedUrl,
-      (gltf) => resolve(gltf.scene),
-      undefined,
-      (err) => {
-        sceneCache.delete(encodedUrl);
-        reject(err);
-      }
-    );
-  });
-
-  sceneCache.set(encodedUrl, promise);
-  return promise;
 }
 
 function hasExcludedAncestor(obj: THREE.Object3D, stopAt: THREE.Object3D): boolean {
@@ -179,8 +300,15 @@ export function applyCarPaint(root: THREE.Object3D, hexColor: string): void {
 }
 
 export async function createGhostCarRig(carDef: CarDefinition): Promise<THREE.Group | null> {
+  let acquired = false;
   try {
-    const cachedScene = await loadGlbScene(carDef.modelPath);
+    let cachedScene = acquireResolvedCarScene(carDef.modelPath);
+    if (cachedScene) {
+      acquired = true;
+    } else {
+      acquired = true;
+      cachedScene = await acquireCarSceneAsync(carDef.modelPath);
+    }
     const cloned = cachedScene.clone(true);
 
     const root = new THREE.Group();
@@ -219,10 +347,27 @@ export async function createGhostCarRig(carDef: CarDefinition): Promise<THREE.Gr
 
     root.add(orientGroup);
     root.userData.__ghostMaterial = ghostMat;
+    root.userData.__ghostModelPath = carDef.modelPath;
     return root;
   } catch (err) {
+    if (acquired) {
+      releaseCarScene(carDef.modelPath);
+    }
     console.warn(`[CarLoader] Failed to create ghost rig for "${carDef.name}":`, err);
     return null;
+  }
+}
+
+export function disposeGhostCarRig(rig: THREE.Group): void {
+  const mat = rig.userData?.__ghostMaterial as THREE.Material | undefined;
+  if (mat) {
+    mat.dispose();
+    delete rig.userData.__ghostMaterial;
+  }
+  const modelPath = rig.userData?.__ghostModelPath as string | undefined;
+  if (modelPath) {
+    releaseCarScene(modelPath);
+    delete rig.userData.__ghostModelPath;
   }
 }
 
@@ -241,6 +386,7 @@ export class CarVisual {
 
   private fallbackCar: CarModel | null = null;
   private glbRoot: THREE.Object3D | null = null;
+  private acquiredModelPath: string | null = null;
   private glbLoaded = false;
   private disposed = false;
   private currentPaintHex = 'stock';
@@ -273,12 +419,19 @@ export class CarVisual {
     this.root.add(this.chassisGroup);
     this.root.add(this.sparkGroup);
 
-    this.fallbackCar = new CarModel();
-    this.root.add(this.fallbackCar.root);
-
     this.initUnderglow(2.2, 4.4);
     this.initSparkPool();
-    this.ready = this.attachGlb(carDef, options.tintHex);
+
+    const cachedScene = acquireResolvedCarScene(carDef.modelPath);
+    if (cachedScene) {
+      this.acquiredModelPath = carDef.modelPath;
+      this.mountGlbScene(cachedScene, carDef, options.tintHex);
+      this.ready = Promise.resolve();
+    } else {
+      this.fallbackCar = new CarModel();
+      this.root.add(this.fallbackCar.root);
+      this.ready = this.attachGlb(carDef, options.tintHex);
+    }
   }
 
   public getChassisPitch(): number {
@@ -353,79 +506,88 @@ export class CarVisual {
     this.setUnderglow(this.currentUnderglowHex);
   }
 
-  private async attachGlb(carDef: CarDefinition, tintHex?: string): Promise<void> {
-    try {
-      const cachedScene = await loadGlbScene(carDef.modelPath);
-      if (this.disposed) return;
+  private mountGlbScene(
+    cachedScene: THREE.Group,
+    carDef: CarDefinition,
+    tintHex?: string
+  ): void {
+    const cloned = cachedScene.clone(true);
+    const orientGroup = new THREE.Group();
+    orientGroup.add(cloned);
+    orientGroup.rotation.y = carDef.rotationOffsetY ?? 0;
+    orientGroup.updateMatrixWorld(true);
 
-      const cloned = cachedScene.clone(true);
-      const orientGroup = new THREE.Group();
-      orientGroup.add(cloned);
-      orientGroup.rotation.y = carDef.rotationOffsetY ?? 0;
-      orientGroup.updateMatrixWorld(true);
+    const rawBox = new THREE.Box3().setFromObject(orientGroup);
+    const rawSize = rawBox.getSize(new THREE.Vector3());
+    const uniformScale = TARGET_LENGTH_UNITS / Math.max(rawSize.x, rawSize.z, 0.001);
+    orientGroup.scale.setScalar(uniformScale);
+    orientGroup.updateMatrixWorld(true);
 
-      const rawBox = new THREE.Box3().setFromObject(orientGroup);
-      const rawSize = rawBox.getSize(new THREE.Vector3());
-      const uniformScale = TARGET_LENGTH_UNITS / Math.max(rawSize.x, rawSize.z, 0.001);
-      orientGroup.scale.setScalar(uniformScale);
-      orientGroup.updateMatrixWorld(true);
+    const scaledBox = new THREE.Box3().setFromObject(orientGroup);
+    const center = scaledBox.getCenter(new THREE.Vector3());
+    orientGroup.position.x -= center.x;
+    orientGroup.position.z -= center.z;
+    orientGroup.position.y -= scaledBox.min.y;
+    orientGroup.updateMatrixWorld(true);
 
-      const scaledBox = new THREE.Box3().setFromObject(orientGroup);
-      const center = scaledBox.getCenter(new THREE.Vector3());
-      orientGroup.position.x -= center.x;
-      orientGroup.position.z -= center.z;
-      orientGroup.position.y -= scaledBox.min.y;
-      orientGroup.updateMatrixWorld(true);
-
-      const tintColor = tintHex ? new THREE.Color(tintHex) : null;
-      cloned.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.castShadow = true;
-          obj.receiveShadow = true;
-          if (tintColor) {
-            if (Array.isArray(obj.material)) {
-              obj.material = obj.material.map((m) => this.cloneAndTintMaterial(m, tintColor));
-            } else if (obj.material) {
-              obj.material = this.cloneAndTintMaterial(obj.material, tintColor);
-            }
+    const tintColor = tintHex ? new THREE.Color(tintHex) : null;
+    cloned.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+        if (tintColor) {
+          if (Array.isArray(obj.material)) {
+            obj.material = obj.material.map((m) => this.cloneAndTintMaterial(m, tintColor));
+          } else if (obj.material) {
+            obj.material = this.cloneAndTintMaterial(obj.material, tintColor);
           }
-          obj.userData.__originalMaterial = obj.material;
         }
-      });
-
-      this.chassisGroup.add(orientGroup);
-      this.chassisGroup.updateMatrixWorld(true);
-      this.glbRoot = cloned;
-
-      const finalBox = new THREE.Box3().setFromObject(this.chassisGroup);
-      const finalSize = finalBox.getSize(new THREE.Vector3());
-
-      // Match underglow plane tightly to loaded GLB footprint
-      if (this.underglowMesh) {
-        this.underglowMesh.scale.set(
-          Math.max(0.75, (finalSize.x * 1.48) / (2.2 * 1.48)),
-          1,
-          Math.max(0.75, (finalSize.z * 1.24) / (4.4 * 1.24))
-        );
+        obj.userData.__originalMaterial = obj.material;
       }
+    });
 
-      this.setupWheels(cloned, finalSize);
+    this.chassisGroup.add(orientGroup);
+    this.chassisGroup.updateMatrixWorld(true);
+    this.glbRoot = cloned;
 
-      if (this.currentPaintHex && this.currentPaintHex !== 'stock') {
-        applyCarPaint(cloned, this.currentPaintHex);
-      }
+    const finalBox = new THREE.Box3().setFromObject(this.chassisGroup);
+    const finalSize = finalBox.getSize(new THREE.Vector3());
 
-      this.attachContactShadow(finalSize.x, finalSize.z);
-      this.attachNitroFlames(finalBox, finalSize);
+    // Match underglow plane tightly to loaded GLB footprint
+    if (this.underglowMesh) {
+      this.underglowMesh.scale.set(
+        Math.max(0.75, (finalSize.x * 1.48) / (2.2 * 1.48)),
+        1,
+        Math.max(0.75, (finalSize.z * 1.24) / (4.4 * 1.24))
+      );
+    }
 
-      if (this.fallbackCar) {
-        this.root.remove(this.fallbackCar.root);
-        this.fallbackCar.dispose();
-        this.fallbackCar = null;
-      }
+    this.setupWheels(cloned, finalSize);
 
-      this.glbLoaded = true;
+    if (this.currentPaintHex && this.currentPaintHex !== 'stock') {
+      applyCarPaint(cloned, this.currentPaintHex);
+    }
+
+    this.attachContactShadow(finalSize.x, finalSize.z);
+    this.attachNitroFlames(finalBox, finalSize);
+
+    if (this.fallbackCar) {
+      this.root.remove(this.fallbackCar.root);
+      this.fallbackCar.dispose();
+      this.fallbackCar = null;
+    }
+
+    this.glbLoaded = true;
+  }
+
+  private async attachGlb(carDef: CarDefinition, tintHex?: string): Promise<void> {
+    this.acquiredModelPath = carDef.modelPath;
+    try {
+      const cachedScene = await acquireCarSceneAsync(carDef.modelPath);
+      if (this.disposed) return;
+      this.mountGlbScene(cachedScene, carDef, tintHex);
     } catch (err) {
+      this.acquiredModelPath = null;
       if (!this.disposed) {
         console.warn(
           `[CarLoader] Failed to load GLB "${carDef.name}" (${carDef.modelPath}), using procedural fallback.`,
@@ -681,6 +843,7 @@ export class CarVisual {
   }
 
   public dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     if (this.fallbackCar) {
       this.fallbackCar.dispose();
@@ -698,5 +861,10 @@ export class CarVisual {
     this.clonedMaterials.length = 0;
     for (const d of this.extraDisposables) d.dispose();
     this.extraDisposables.length = 0;
+    if (this.acquiredModelPath) {
+      const path = this.acquiredModelPath;
+      this.acquiredModelPath = null;
+      releaseCarScene(path);
+    }
   }
 }

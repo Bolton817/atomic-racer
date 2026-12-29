@@ -1,5 +1,6 @@
 import './style.css';
 import * as THREE from 'three';
+import { clearCarCache } from './game/CarLoader';
 import { GameEngine } from './game/GameEngine';
 import { GarageScene } from './game/GarageScene';
 import { HapticsManager } from './game/HapticsManager';
@@ -57,9 +58,14 @@ function bootstrap(): void {
     throw new Error('AtomicRacer bootstrap failed: missing required DOM root elements.');
   }
 
+  const isMobileOrHighDpi =
+    (window.devicePixelRatio || 1) >= 2 ||
+    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: !isMobileOrHighDpi,
     powerPreference: 'high-performance',
   });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -148,6 +154,7 @@ function bootstrap(): void {
     soundManager.unlock();
     mode = 'RACE';
     garageController.setVisible(false);
+    garageScene.releaseCarVisual();
 
     if (!engine || !hud) {
       engine = new GameEngine(renderer, input, saveManager, soundManager, hapticsManager);
@@ -164,8 +171,6 @@ function bootstrap(): void {
       });
     }
 
-    engine.applyGraphicsQuality(input.getSettings().graphicsQuality);
-    engine.resize(window.innerWidth, window.innerHeight);
     engine.activate(raceMode);
     hud.setTrackData(engine.getMinimapData(), engine.getTrackTitle());
     hud.setVisible(true);
@@ -202,7 +207,7 @@ function bootstrap(): void {
   window.addEventListener('resize', handleResize);
   window.addEventListener('orientationchange', handleResize);
 
-  document.addEventListener('visibilitychange', () => {
+  const handleVisibilityChange = () => {
     soundManager.setBackgrounded(document.hidden);
     if (
       document.hidden &&
@@ -213,7 +218,8 @@ function bootstrap(): void {
     ) {
       togglePause();
     }
-  });
+  };
+  document.addEventListener('visibilitychange', handleVisibilityChange);
 
   let rafId = 0;
   let lastTime = performance.now();
@@ -242,6 +248,7 @@ function bootstrap(): void {
     window.removeEventListener('pointerdown', unlockAudioOnce);
     window.removeEventListener('touchstart', unlockAudioOnce);
     window.removeEventListener('keydown', unlockAudioOnce);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
     unsubMilestones();
     unsubSettings();
     garageController.dispose();
@@ -250,6 +257,7 @@ function bootstrap(): void {
     input.dispose();
     soundManager.dispose();
     engine?.dispose();
+    clearCarCache();
     renderer.dispose();
   });
 }

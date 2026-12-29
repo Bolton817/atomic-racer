@@ -12,6 +12,8 @@ import type {
 import type { InputManager } from '../game/InputManager';
 
 const MAX_WHEEL_ANGLE_DEG = 135;
+const TELEMETRY_UPDATE_INTERVAL = 1 / 15;
+const MINIMAP_UPDATE_INTERVAL = 0.08;
 
 export interface HudCallbacks {
   onTogglePause: () => void;
@@ -68,10 +70,39 @@ export class HudController {
   private wheelBaseOffset = 0;
 
   private isPaused = false;
+  private cachedSettings: ControlSettings;
   private lastCountdownText = '';
   private resultsShownForFinish = false;
   private recalibrateFlashTimer: number | null = null;
   private unsubscribeSettings: (() => void) | null = null;
+
+  // Dirty-checking & throttling state
+  private telemetryTimer = TELEMETRY_UPDATE_INTERVAL;
+  private minimapTimer = MINIMAP_UPDATE_INTERVAL;
+  private lastIsTT: boolean | null = null;
+  private lastPos = -1;
+  private lastTotalRacers = -1;
+  private lastLap = -1;
+  private lastTotalLaps = -1;
+  private lastCash = -1;
+  private lastBestLapMs: number | null | undefined = undefined;
+  private lastCamMode = '';
+  private lastSpeedLinesOpacity = '';
+  private lastSpeedRounded = -1;
+  private lastGear = -1;
+  private lastRpmScale = '';
+  private lastRpmHigh: boolean | null = null;
+  private lastNitroScale = '';
+  private lastNitroActive: boolean | null = null;
+  private lastShowDrift: boolean | null = null;
+  private lastShowFinalLap: boolean | null = null;
+  private lastIsFinished: boolean | null = null;
+  private lastSplitVisible: boolean | null = null;
+  private lastSplitText = '';
+  private lastSplitAhead: boolean | null = null;
+  private lastLapTimeText = '';
+  private lastWheelTransform = '';
+  private readonly minimapPt: [number, number] = [0, 0];
 
   constructor(
     root: HTMLElement,
@@ -83,22 +114,53 @@ export class HudController {
     this.input = input;
     this.minimapData = minimapData;
     this.callbacks = callbacks;
+    this.cachedSettings = this.input.getSettings();
 
     this.minimapStaticCanvas = this.prerenderMinimapTrack();
     this.buildShell();
-    this.renderControlLayout(this.input.getSettings());
-    this.renderModalContent(this.input.getSettings());
+    this.renderControlLayout(this.cachedSettings);
+    this.renderModalContent(this.cachedSettings);
 
     this.unsubscribeSettings = this.input.subscribeSettings((settings) => {
+      this.cachedSettings = settings;
       this.renderControlLayout(settings);
       this.renderModalContent(settings);
     });
+  }
+
+  private resetDiffState(): void {
+    this.telemetryTimer = TELEMETRY_UPDATE_INTERVAL;
+    this.minimapTimer = MINIMAP_UPDATE_INTERVAL;
+    this.lastIsTT = null;
+    this.lastPos = -1;
+    this.lastTotalRacers = -1;
+    this.lastLap = -1;
+    this.lastTotalLaps = -1;
+    this.lastCash = -1;
+    this.lastBestLapMs = undefined;
+    this.lastCamMode = '';
+    this.lastSpeedLinesOpacity = '';
+    this.lastSpeedRounded = -1;
+    this.lastGear = -1;
+    this.lastRpmScale = '';
+    this.lastRpmHigh = null;
+    this.lastNitroScale = '';
+    this.lastNitroActive = null;
+    this.lastShowDrift = null;
+    this.lastShowFinalLap = null;
+    this.lastIsFinished = null;
+    this.lastSplitVisible = null;
+    this.lastSplitText = '';
+    this.lastSplitAhead = null;
+    this.lastLapTimeText = '';
+    this.lastWheelTransform = '';
   }
 
   public setTrackData(minimapData: MinimapData, trackTitle: string): void {
     this.minimapData = minimapData;
     this.minimapStaticCanvas = this.prerenderMinimapTrack();
     this.trackTitleEl.textContent = trackTitle;
+    this.resetDiffState();
   }
 
   public setVisible(visible: boolean): void {
@@ -109,6 +171,8 @@ export class HudController {
       this.resultsModalEl.classList.remove('flex');
       this.resultsShownForFinish = false;
       this.lastCountdownText = '';
+    } else {
+      this.resetDiffState();
     }
   }
 
@@ -118,74 +182,76 @@ export class HudController {
     this.pauseModalEl.classList.toggle('flex', paused);
     this.releaseWheelVisual();
     if (paused) {
-      this.renderModalContent(this.input.getSettings());
+      this.renderModalContent(this.cachedSettings);
     }
   }
 
   public update(telemetry: VehicleTelemetry, race: RaceSnapshot, dt: number): void {
-    // Top-left Race Position (or Time Trial badge) & Lap counter
+    if (this.isPaused) return;
+
+    this.telemetryTimer += dt;
+    this.minimapTimer += dt;
+
+    // Immediate dirty-checked discrete state updates
     const isTT = race.raceMode === 'time_trial';
-    this.positionWrapEl.classList.toggle('hidden', isTT);
-    this.timeTrialBadgeEl.classList.toggle('hidden', !isTT);
-
-    this.positionEl.textContent = formatOrdinal(race.playerPosition);
-    this.totalRacersEl.textContent = String(race.totalRacers);
-    this.lapCounterEl.textContent = String(race.currentLap);
-    this.totalLapsEl.textContent = String(race.totalLaps);
-
-    // Live Time Trial ghost split delta
-    if (isTT && race.hasGhost && race.splitDeltaSec !== null && race.state === 'RACING') {
-      const sign = race.splitDeltaSec <= 0 ? '-' : '+';
-      const val = Math.abs(race.splitDeltaSec).toFixed(2);
-      this.splitDeltaEl.textContent = `${sign}${val}s`;
-      this.splitDeltaEl.classList.remove('hidden', 'text-emerald-300', 'border-emerald-400/50', 'text-rose-300', 'border-rose-400/50');
-      if (race.splitDeltaSec <= 0) {
-        this.splitDeltaEl.classList.add('text-emerald-300', 'border-emerald-400/50');
-      } else {
-        this.splitDeltaEl.classList.add('text-rose-300', 'border-rose-400/50');
-      }
-    } else {
-      this.splitDeltaEl.classList.add('hidden');
+    if (isTT !== this.lastIsTT) {
+      this.lastIsTT = isTT;
+      this.positionWrapEl.classList.toggle('hidden', isTT);
+      this.timeTrialBadgeEl.classList.toggle('hidden', !isTT);
     }
 
-    // Active camera label
-    const camMode = this.input.getSettings().cameraMode;
-    this.camBtnLabelEl.textContent =
-      camMode === 'chase' ? 'CHASE' : camMode === 'hood' ? 'HOOD' : 'BMPR';
-
-    // High-speed radial speed lines above 240 km/h or during Nitro
-    const speedLineOpacity =
-      race.state === 'RACING' && (telemetry.isNitroActive || telemetry.speedKmh > 240)
-        ? telemetry.isNitroActive
-          ? 0.55
-          : Math.min(0.45, ((telemetry.speedKmh - 240) / 80) * 0.45)
-        : 0;
-    this.speedLinesEl.style.opacity = speedLineOpacity.toFixed(2);
-
-    // Top-right Cash, Lap timer, Speed & Gear
-    this.cashEl.textContent = formatCash(race.cash);
-    this.lapTimeEl.textContent = formatLapTime(race.currentLapTimeMs);
-    this.bestLapEl.textContent =
-      race.bestLapTimeMs !== null ? formatLapTime(race.bestLapTimeMs) : '--:--.---';
-
-    this.speedEl.textContent = String(Math.round(telemetry.speedKmh));
-    this.gearEl.textContent = String(telemetry.gear);
-    this.rpmBarEl.style.width = `${Math.round(telemetry.rpmNormalized * 100)}%`;
-
-    if (telemetry.rpmNormalized > 0.86) {
-      this.rpmBarEl.style.background = 'linear-gradient(90deg, #f59e0b, #ef4444)';
-    } else {
-      this.rpmBarEl.style.background = 'linear-gradient(90deg, #38bdf8, #f59e0b)';
+    if (race.playerPosition !== this.lastPos) {
+      this.lastPos = race.playerPosition;
+      this.positionEl.textContent = formatOrdinal(race.playerPosition);
+    }
+    if (race.totalRacers !== this.lastTotalRacers) {
+      this.lastTotalRacers = race.totalRacers;
+      this.totalRacersEl.textContent = String(race.totalRacers);
+    }
+    if (race.currentLap !== this.lastLap) {
+      this.lastLap = race.currentLap;
+      this.lapCounterEl.textContent = String(race.currentLap);
+    }
+    if (race.totalLaps !== this.lastTotalLaps) {
+      this.lastTotalLaps = race.totalLaps;
+      this.totalLapsEl.textContent = String(race.totalLaps);
     }
 
-    // Bottom nitro meter bar
-    const nitroPct = Math.round(telemetry.nitroNormalized * 100);
-    this.nitroBarEl.style.width = `${nitroPct}%`;
-    this.nitroWrapEl.classList.toggle('nitro-active-bar', telemetry.isNitroActive);
+    const camMode = this.cachedSettings.cameraMode;
+    if (camMode !== this.lastCamMode) {
+      this.lastCamMode = camMode;
+      this.camBtnLabelEl.textContent =
+        camMode === 'chase' ? 'CHASE' : camMode === 'hood' ? 'HOOD' : 'BMPR';
+    }
+
+    const cashRounded = Math.round(race.cash);
+    if (cashRounded !== this.lastCash) {
+      this.lastCash = cashRounded;
+      this.cashEl.textContent = formatCash(cashRounded);
+    }
+
+    if (race.bestLapTimeMs !== this.lastBestLapMs) {
+      this.lastBestLapMs = race.bestLapTimeMs;
+      this.bestLapEl.textContent =
+        race.bestLapTimeMs !== null ? formatLapTime(race.bestLapTimeMs) : '--:--.---';
+    }
+
+    if (telemetry.gear !== this.lastGear) {
+      this.lastGear = telemetry.gear;
+      this.gearEl.textContent = String(telemetry.gear);
+    }
+
+    if (telemetry.isNitroActive !== this.lastNitroActive) {
+      this.lastNitroActive = telemetry.isNitroActive;
+      this.nitroWrapEl.classList.toggle('nitro-active-bar', telemetry.isNitroActive);
+    }
 
     const showDrift = telemetry.isDrifting && race.state === 'RACING';
-    this.driftBadgeEl.classList.toggle('opacity-0', !showDrift);
-    this.driftBadgeEl.classList.toggle('opacity-100', showDrift);
+    if (showDrift !== this.lastShowDrift) {
+      this.lastShowDrift = showDrift;
+      this.driftBadgeEl.classList.toggle('opacity-0', !showDrift);
+      this.driftBadgeEl.classList.toggle('opacity-100', showDrift);
+    }
 
     // Countdown (3 - 2 - 1 - GO!)
     let cdText = '';
@@ -211,12 +277,17 @@ export class HudController {
       }
     }
 
-    // FINAL LAP banner
-    this.finalLapBannerEl.classList.toggle('hidden', !race.showFinalLapBanner);
+    if (race.showFinalLapBanner !== this.lastShowFinalLap) {
+      this.lastShowFinalLap = race.showFinalLapBanner;
+      this.finalLapBannerEl.classList.toggle('hidden', !race.showFinalLapBanner);
+    }
 
     // Post-race Results modal toggle
     const isFinished = race.state === 'FINISHED' && race.result !== null;
-    this.bottomAreaEl.classList.toggle('hidden', isFinished);
+    if (isFinished !== this.lastIsFinished) {
+      this.lastIsFinished = isFinished;
+      this.bottomAreaEl.classList.toggle('hidden', isFinished);
+    }
 
     if (isFinished && !this.resultsShownForFinish && race.result) {
       this.resultsShownForFinish = true;
@@ -230,7 +301,77 @@ export class HudController {
       this.resultsModalEl.classList.remove('flex');
     }
 
-    // Smooth steering wheel auto-center visual rotation
+    // 15 Hz throttled numeric/bar readouts
+    if (this.telemetryTimer >= TELEMETRY_UPDATE_INTERVAL) {
+      this.telemetryTimer = 0;
+
+      const speedRounded = Math.round(telemetry.speedKmh);
+      if (speedRounded !== this.lastSpeedRounded) {
+        this.lastSpeedRounded = speedRounded;
+        this.speedEl.textContent = String(speedRounded);
+      }
+
+      const lapTimeText = formatLapTime(race.currentLapTimeMs);
+      if (lapTimeText !== this.lastLapTimeText) {
+        this.lastLapTimeText = lapTimeText;
+        this.lapTimeEl.textContent = lapTimeText;
+      }
+
+      // Live Time Trial ghost split delta
+      const showSplit = isTT && race.hasGhost && race.splitDeltaSec !== null && race.state === 'RACING';
+      if (showSplit !== this.lastSplitVisible) {
+        this.lastSplitVisible = showSplit;
+        this.splitDeltaEl.classList.toggle('hidden', !showSplit);
+      }
+      if (showSplit && race.splitDeltaSec !== null) {
+        const isAhead = race.splitDeltaSec <= 0;
+        const sign = isAhead ? '-' : '+';
+        const splitText = `${sign}${Math.abs(race.splitDeltaSec).toFixed(2)}s`;
+        if (splitText !== this.lastSplitText) {
+          this.lastSplitText = splitText;
+          this.splitDeltaEl.textContent = splitText;
+        }
+        if (isAhead !== this.lastSplitAhead) {
+          this.lastSplitAhead = isAhead;
+          this.splitDeltaEl.classList.toggle('text-emerald-300', isAhead);
+          this.splitDeltaEl.classList.toggle('border-emerald-400/50', isAhead);
+          this.splitDeltaEl.classList.toggle('text-rose-300', !isAhead);
+          this.splitDeltaEl.classList.toggle('border-rose-400/50', !isAhead);
+        }
+      }
+
+      const rpmScale = telemetry.rpmNormalized.toFixed(2);
+      if (rpmScale !== this.lastRpmScale) {
+        this.lastRpmScale = rpmScale;
+        this.rpmBarEl.style.transform = `scaleX(${rpmScale})`;
+      }
+      const isRpmHigh = telemetry.rpmNormalized > 0.86;
+      if (isRpmHigh !== this.lastRpmHigh) {
+        this.lastRpmHigh = isRpmHigh;
+        this.rpmBarEl.classList.toggle('rpm-bar-redline', isRpmHigh);
+        this.rpmBarEl.classList.toggle('rpm-bar-normal', !isRpmHigh);
+      }
+
+      const nitroScale = telemetry.nitroNormalized.toFixed(2);
+      if (nitroScale !== this.lastNitroScale) {
+        this.lastNitroScale = nitroScale;
+        this.nitroBarEl.style.transform = `scaleX(${nitroScale})`;
+      }
+
+      const speedLineOpacity =
+        race.state === 'RACING' && (telemetry.isNitroActive || telemetry.speedKmh > 240)
+          ? telemetry.isNitroActive
+            ? 0.55
+            : Math.min(0.45, ((telemetry.speedKmh - 240) / 80) * 0.45)
+          : 0;
+      const opacityStr = speedLineOpacity.toFixed(2);
+      if (opacityStr !== this.lastSpeedLinesOpacity) {
+        this.lastSpeedLinesOpacity = opacityStr;
+        this.speedLinesEl.style.opacity = opacityStr;
+      }
+    }
+
+    // Smooth steering wheel auto-center visual rotation (dirty-checked)
     if (!this.wheelDragging) {
       this.wheelAngleDeg += (this.wheelTargetDeg - this.wheelAngleDeg) * (1 - Math.exp(-14 * dt));
       if (Math.abs(this.wheelAngleDeg) < 0.2) this.wheelAngleDeg = 0;
@@ -238,10 +379,18 @@ export class HudController {
       this.wheelAngleDeg = this.wheelTargetDeg;
     }
     if (this.wheelVisualEl) {
-      this.wheelVisualEl.style.transform = `rotate(${this.wheelAngleDeg.toFixed(1)}deg)`;
+      const wheelTransform = `rotate(${this.wheelAngleDeg.toFixed(1)}deg)`;
+      if (wheelTransform !== this.lastWheelTransform) {
+        this.lastWheelTransform = wheelTransform;
+        this.wheelVisualEl.style.transform = wheelTransform;
+      }
     }
 
-    this.drawMinimap(telemetry, race);
+    // 12.5 Hz throttled minimap redraw
+    if (this.minimapTimer >= MINIMAP_UPDATE_INTERVAL) {
+      this.minimapTimer = 0;
+      this.drawMinimap(telemetry, race);
+    }
   }
 
   public dispose(): void {
@@ -312,7 +461,7 @@ export class HudController {
                 <div id="hud-speed" class="text-2xl sm:text-3xl font-black italic tracking-tight text-white tabular-nums leading-none">0</div>
                 <div class="text-[9px] font-bold tracking-[0.2em] text-slate-300 uppercase mt-0.5">KM/H</div>
                 <div class="w-full h-1 rounded-full bg-slate-700/80 overflow-hidden mt-1">
-                  <div id="hud-rpm-bar" class="h-full rounded-full" style="width: 12%; background: linear-gradient(90deg, #38bdf8, #f59e0b);"></div>
+                  <div id="hud-rpm-bar" class="w-full h-full rounded-full origin-left rpm-bar-normal" style="transform: scaleX(0.12);"></div>
                 </div>
               </div>
               <div class="w-10 h-11 rounded-lg bg-slate-950/75 border border-white/15 flex flex-col items-center justify-center">
@@ -386,8 +535,8 @@ export class HudController {
             >
               <div
                 id="hud-nitro-bar"
-                class="h-full rounded-full transition-[width] duration-75"
-                style="width: 100%; background: linear-gradient(90deg, #0284c7, #38bdf8, #e0f2fe);"
+                class="w-full h-full rounded-full origin-left transition-transform duration-75"
+                style="transform: scaleX(1); background: linear-gradient(90deg, #0284c7, #38bdf8, #e0f2fe);"
               ></div>
             </div>
           </div>
@@ -397,7 +546,7 @@ export class HudController {
       <!-- Pause / Controls Settings Modal -->
       <div
         id="hud-pause-modal"
-        class="hud-interactive hidden fixed inset-0 z-50 items-center justify-center bg-slate-950/72 backdrop-blur-md p-4"
+        class="hud-interactive hidden fixed inset-0 z-50 items-center justify-center bg-slate-950/86 p-4"
       >
         <div class="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-2xl bg-slate-900/95 border border-white/15 shadow-2xl p-4 sm:p-5">
           <div class="flex items-center justify-between border-b border-white/10 pb-3 mb-4">
@@ -440,7 +589,7 @@ export class HudController {
       <!-- Post-Race Results Modal -->
       <div
         id="hud-results-modal"
-        class="hud-interactive hidden fixed inset-0 z-50 items-center justify-center bg-slate-950/78 backdrop-blur-md p-4"
+        class="hud-interactive hidden fixed inset-0 z-50 items-center justify-center bg-slate-950/86 p-4"
       >
         <div class="w-full max-w-xl rounded-2xl bg-slate-900/95 border border-white/15 shadow-2xl p-5">
           <div id="hud-results-body"></div>
@@ -605,6 +754,7 @@ export class HudController {
   private renderControlLayout(settings: ControlSettings): void {
     this.releaseWheelVisual();
     this.wheelVisualEl = null;
+    this.lastWheelTransform = '';
     this.controlsLayerEl.innerHTML = '';
 
     if (settings.steeringMode === 'wheel') {
@@ -1192,7 +1342,9 @@ export class HudController {
     const scale = Math.min((width - pad * 2) / spanX, (height - pad * 2) / spanZ);
     const offsetX = (width - spanX * scale) * 0.5;
     const offsetY = (height - spanZ * scale) * 0.5;
-    return [offsetX + (x - minX) * scale, offsetY + (z - minZ) * scale];
+    this.minimapPt[0] = offsetX + (x - minX) * scale;
+    this.minimapPt[1] = offsetY + (z - minZ) * scale;
+    return this.minimapPt;
   }
 
   private prerenderMinimapTrack(): HTMLCanvasElement {

@@ -32,8 +32,13 @@ export const BUILDING_MODELS = {
   smallBuilding: '/models/buildings/Small Building by Kenney - gyjF60t7CG.glb',
 } as const;
 
-export interface PropNormalizeOptions {
-  rotationY?: number;
+export interface PropPlacement {
+  position: THREE.Vector3;
+  rotationY: number;
+  scale: number;
+}
+
+export interface InstancedPropOptions {
   castShadow?: boolean;
   receiveShadow?: boolean;
   tintColor?: string;
@@ -42,23 +47,114 @@ export interface PropNormalizeOptions {
   emissiveIntensity?: number;
 }
 
-const loader = new GLTFLoader();
-const propCache = new Map<string, Promise<THREE.Group>>();
+export interface InstancedPropBatch {
+  group: THREE.Group;
+  meshCount: number;
+  clonedMaterialCount: number;
+  dispose: () => void;
+}
 
-function fetchRawProp(modelPath: string): Promise<THREE.Group> {
+interface NormalizedMeshPart {
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material | THREE.Material[];
+  localMatrix: THREE.Matrix4;
+}
+
+interface NormalizedPropPrototype {
+  scene: THREE.Group;
+  parts: NormalizedMeshPart[];
+}
+
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const placementMat = new THREE.Matrix4();
+const finalMat = new THREE.Matrix4();
+const scratchQuat = new THREE.Quaternion();
+const scratchScale = new THREE.Vector3();
+
+const loader = new GLTFLoader();
+const propCache = new Map<string, Promise<NormalizedPropPrototype>>();
+const resolvedPrototypes: NormalizedPropPrototype[] = [];
+let cacheGeneration = 0;
+
+function disposeObjectResources(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.geometry) geometries.add(obj.geometry);
+    const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+    for (const mat of mats) {
+      materials.add(mat);
+      for (const value of Object.values(mat)) {
+        if (value instanceof THREE.Texture) {
+          textures.add(value);
+        }
+      }
+    }
+  });
+
+  for (const tex of textures) tex.dispose();
+  for (const mat of materials) mat.dispose();
+  for (const geo of geometries) geo.dispose();
+}
+
+function normalizePrototypeScene(rawScene: THREE.Group): NormalizedPropPrototype {
+  rawScene.updateMatrixWorld(true);
+  const rawBox = new THREE.Box3().setFromObject(rawScene);
+  const rawSize = rawBox.getSize(new THREE.Vector3());
+  const height = Math.max(rawSize.y, 0.001);
+  const unitScale = 1 / height;
+  const center = rawBox.getCenter(new THREE.Vector3());
+
+  const orient = new THREE.Group();
+  orient.add(rawScene);
+  orient.scale.setScalar(unitScale);
+  orient.position.set(
+    -center.x * unitScale,
+    -rawBox.min.y * unitScale,
+    -center.z * unitScale
+  );
+  orient.updateMatrixWorld(true);
+
+  const parts: NormalizedMeshPart[] = [];
+  orient.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    parts.push({
+      geometry: obj.geometry,
+      material: obj.material,
+      localMatrix: obj.matrixWorld.clone(),
+    });
+  });
+
+  return { scene: orient, parts };
+}
+
+function fetchNormalizedPrototype(modelPath: string): Promise<NormalizedPropPrototype> {
   const encodedUrl = encodeURI(modelPath);
   const existing = propCache.get(encodedUrl);
   if (existing) return existing;
 
-  const promise = new Promise<THREE.Group>((resolve, reject) => {
+  const gen = cacheGeneration;
+  const promise = new Promise<NormalizedPropPrototype>((resolve, reject) => {
     loader.load(
       encodedUrl,
       (gltf) => {
-        resolve(gltf.scene);
+        if (gen !== cacheGeneration) {
+          disposeObjectResources(gltf.scene);
+          reject(new Error(`Prop cache cleared while loading "${modelPath}"`));
+          return;
+        }
+        const proto = normalizePrototypeScene(gltf.scene);
+        resolvedPrototypes.push(proto);
+        resolve(proto);
       },
       undefined,
       (err) => {
-        propCache.delete(encodedUrl);
+        if (gen === cacheGeneration) {
+          propCache.delete(encodedUrl);
+        }
         reject(err);
       }
     );
@@ -68,35 +164,16 @@ function fetchRawProp(modelPath: string): Promise<THREE.Group> {
   return promise;
 }
 
-export async function loadNormalizedProp(
+export async function createInstancedPropGroup(
   modelPath: string,
-  targetHeight: number,
-  options: PropNormalizeOptions = {}
-): Promise<THREE.Group | null> {
+  transforms: readonly PropPlacement[],
+  options: InstancedPropOptions = {}
+): Promise<InstancedPropBatch | null> {
+  if (transforms.length === 0) return null;
+
   try {
-    const cached = await fetchRawProp(modelPath);
-    const cloned = cached.clone(true);
-
-    const container = new THREE.Group();
-    const orient = new THREE.Group();
-    orient.add(cloned);
-    if (options.rotationY) {
-      orient.rotation.y = options.rotationY;
-    }
-    orient.updateMatrixWorld(true);
-
-    const rawBox = new THREE.Box3().setFromObject(orient);
-    const rawSize = rawBox.getSize(new THREE.Vector3());
-    const height = Math.max(rawSize.y, 0.001);
-    const scale = targetHeight / height;
-    orient.scale.setScalar(scale);
-    orient.updateMatrixWorld(true);
-
-    const scaledBox = new THREE.Box3().setFromObject(orient);
-    const center = scaledBox.getCenter(new THREE.Vector3());
-    orient.position.x -= center.x;
-    orient.position.z -= center.z;
-    orient.position.y -= scaledBox.min.y;
+    const proto = await fetchNormalizedPrototype(modelPath);
+    if (proto.parts.length === 0) return null;
 
     const castShadow = options.castShadow ?? false;
     const receiveShadow = options.receiveShadow ?? true;
@@ -108,57 +185,81 @@ export async function loadNormalizedProp(
         : null;
     const emissiveIntensity = options.emissiveIntensity ?? 0;
 
+    const materialMap = new Map<THREE.Material, THREE.Material>();
     const clonedMaterials: THREE.Material[] = [];
 
-    if (tint || emissive) {
-      cloned.traverse((obj) => {
-        if (!(obj instanceof THREE.Mesh)) return;
-        obj.castShadow = castShadow;
-        obj.receiveShadow = receiveShadow;
+    const resolveMaterial = (base: THREE.Material): THREE.Material => {
+      if (!tint && !emissive) return base;
+      const cached = materialMap.get(base);
+      if (cached) return cached;
 
-        const patch = (mat: THREE.Material): THREE.Material => {
-          const next = mat.clone();
-          clonedMaterials.push(next);
-          if (tint && 'color' in next && next.color instanceof THREE.Color) {
-            next.color.lerp(tint, tintStrength);
-          }
-          if (emissive && next instanceof THREE.MeshStandardMaterial) {
-            next.emissive.copy(emissive);
-            next.emissiveIntensity = emissiveIntensity;
-          }
-          return next;
-        };
+      const next = base.clone();
+      if (tint && 'color' in next && next.color instanceof THREE.Color) {
+        next.color.lerp(tint, tintStrength);
+      }
+      if (emissive && next instanceof THREE.MeshStandardMaterial) {
+        next.emissive.copy(emissive);
+        next.emissiveIntensity = emissiveIntensity;
+      }
+      materialMap.set(base, next);
+      clonedMaterials.push(next);
+      return next;
+    };
 
-        if (Array.isArray(obj.material)) {
-          obj.material = obj.material.map(patch);
-        } else if (obj.material) {
-          obj.material = patch(obj.material);
-        }
-      });
-    } else {
-      cloned.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.castShadow = castShadow;
-          obj.receiveShadow = receiveShadow;
-        }
-      });
+    const group = new THREE.Group();
+    const instancedMeshes: THREE.InstancedMesh[] = [];
+    const count = transforms.length;
+
+    for (const part of proto.parts) {
+      const mat = Array.isArray(part.material)
+        ? part.material.map(resolveMaterial)
+        : resolveMaterial(part.material);
+
+      const im = new THREE.InstancedMesh(part.geometry, mat, count);
+      im.castShadow = castShadow;
+      im.receiveShadow = receiveShadow;
+
+      for (let i = 0; i < count; i++) {
+        const tr = transforms[i];
+        scratchQuat.setFromAxisAngle(Y_AXIS, tr.rotationY);
+        scratchScale.setScalar(tr.scale);
+        placementMat.compose(tr.position, scratchQuat, scratchScale);
+        finalMat.multiplyMatrices(placementMat, part.localMatrix);
+        im.setMatrixAt(i, finalMat);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+
+      group.add(im);
+      instancedMeshes.push(im);
     }
 
-    container.add(orient);
-    container.userData.__clonedMaterials = clonedMaterials;
-    return container;
+    return {
+      group,
+      meshCount: instancedMeshes.length,
+      clonedMaterialCount: clonedMaterials.length,
+      dispose: () => {
+        for (const im of instancedMeshes) {
+          im.dispose();
+        }
+        instancedMeshes.length = 0;
+        for (const m of clonedMaterials) {
+          m.dispose();
+        }
+        clonedMaterials.length = 0;
+      },
+    };
   } catch (err) {
-    console.warn(`[PropLoader] Failed to load "${modelPath}":`, err);
+    console.warn(`[PropLoader] Failed to create instanced batch for "${modelPath}":`, err);
     return null;
   }
 }
 
-export function disposePropGroup(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    const mats = obj.userData?.__clonedMaterials as THREE.Material[] | undefined;
-    if (mats) {
-      for (const m of mats) m.dispose();
-      delete obj.userData.__clonedMaterials;
-    }
-  });
+export function clearPropCache(): void {
+  cacheGeneration++;
+  propCache.clear();
+  const toDispose = resolvedPrototypes.splice(0, resolvedPrototypes.length);
+  for (const proto of toDispose) {
+    disposeObjectResources(proto.scene);
+  }
 }

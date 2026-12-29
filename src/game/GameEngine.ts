@@ -26,6 +26,7 @@ import type { InputManager } from './InputManager';
 import { RaceManager } from './RaceManager';
 import type { SaveManager } from './SaveManager';
 import type { SoundManager } from './SoundManager';
+import { clearPropCache } from './PropLoader';
 import { TrackBuilder } from './TrackBuilder';
 import { getEffectiveSpecs } from './UpgradeSystem';
 import { VehiclePhysics } from './VehiclePhysics';
@@ -85,9 +86,12 @@ export class GameEngine {
   private readonly desiredLookAt = new THREE.Vector3();
   private readonly camOffset = new THREE.Vector3();
   private readonly nearbyCarsBuffer: NearbyCarInfo[] = [];
+  private readonly collisionBodies: CollisionBody[] = [];
+  private playerLastSampleIndex = -1;
 
   private accumulator = 0;
   private paused = false;
+  private finishedCoastSettled = false;
   private currentFov = BASE_FOV;
   private shakeClock = 0;
   private lastCountdownBeepValue = -1;
@@ -170,10 +174,6 @@ export class GameEngine {
         );
       }
     });
-
-    this.restartRace();
-    this.applyGraphicsQuality(this.graphicsQuality);
-    this.renderer.render(this.scene, this.camera);
   }
 
   public applyGraphicsQuality(quality: GraphicsQuality): void {
@@ -196,6 +196,9 @@ export class GameEngine {
     this.track.setShadowQuality(preset.shadowsEnabled);
     this.effects.setSmokeEnabled(preset.smokeEnabled);
     this.playerVisual.setUnderglowLightEnabled(preset.underglowLightEnabled);
+    if (this.paused || this.finishedCoastSettled) {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   public setRaceMode(mode: RaceMode): void {
@@ -207,6 +210,8 @@ export class GameEngine {
     this.setRaceMode(mode);
     this.syncPlayerAndTrack();
     this.applyThemeEnvironment(this.trackConfig);
+    this.camera.aspect = window.innerWidth / Math.max(window.innerHeight, 1);
+    this.applyGraphicsQuality(this.input.getSettings().graphicsQuality);
     this.setPaused(false);
     this.restartRace();
   }
@@ -267,6 +272,8 @@ export class GameEngine {
     this.raceManager.reset(initial.trackProgress, this.aiRacers, isTT && this.ghostManager.hasGhost());
     this.input.clearAllActiveInputs();
     this.accumulator = 0;
+    this.playerLastSampleIndex = -1;
+    this.finishedCoastSettled = false;
     this.lastCountdownBeepValue = -1;
     this.lastGoBeepPlayed = false;
     this.lastGearForHaptics = 1;
@@ -286,12 +293,23 @@ export class GameEngine {
     this.camera.far = preset.cameraFar;
     this.camera.updateProjectionMatrix();
     applyRendererGraphics(this.renderer, preset, width, safeH);
+    if (this.paused || this.finishedCoastSettled) {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   public tick(frameDt: number): FrameState {
     const clampedDt = Math.min(Math.max(frameDt, 0), MAX_FRAME_DT);
     const isTT = this.raceMode === 'time_trial';
     const cameraMode = this.input.getSettings().cameraMode;
+
+    if (this.paused || this.finishedCoastSettled) {
+      this.sound.silenceContinuous();
+      return {
+        telemetry: this.physics.getTelemetry(),
+        race: this.raceManager.getSnapshot(),
+      };
+    }
 
     if (!this.paused) {
       this.accumulator += clampedDt;
@@ -338,21 +356,37 @@ export class GameEngine {
         }
 
         if (!isTT) {
-          this.nearbyCarsBuffer.length = 0;
-          const playerClosest = this.track.getClosestTrackPoint(playerTelemetry.position);
-          this.nearbyCarsBuffer.push({
-            id: 'player',
-            position: playerTelemetry.position,
-            trackProgress: playerTelemetry.trackProgress,
-            lateralOffset: playerClosest.lateralOffset,
-          });
-          for (const ai of this.aiRacers) {
+          const playerClosest = this.track.getClosestTrackPoint(
+            playerTelemetry.position,
+            this.playerLastSampleIndex >= 0 ? this.playerLastSampleIndex : undefined,
+            12
+          );
+          this.playerLastSampleIndex = playerClosest.sampleIndex;
+
+          const needed = 1 + this.aiRacers.length;
+          while (this.nearbyCarsBuffer.length < needed) {
             this.nearbyCarsBuffer.push({
-              id: ai.id,
-              position: ai.position,
-              trackProgress: ai.trackProgress,
-              lateralOffset: ai.lateralOffset,
+              id: '',
+              position: playerTelemetry.position,
+              trackProgress: 0,
+              lateralOffset: 0,
             });
+          }
+          this.nearbyCarsBuffer.length = needed;
+
+          const playerEntry = this.nearbyCarsBuffer[0];
+          playerEntry.id = 'player';
+          playerEntry.position = playerTelemetry.position;
+          playerEntry.trackProgress = playerTelemetry.trackProgress;
+          playerEntry.lateralOffset = playerClosest.lateralOffset;
+
+          for (let i = 0; i < this.aiRacers.length; i++) {
+            const ai = this.aiRacers[i];
+            const entry = this.nearbyCarsBuffer[i + 1];
+            entry.id = ai.id;
+            entry.position = ai.position;
+            entry.trackProgress = ai.trackProgress;
+            entry.lateralOffset = ai.lateralOffset;
           }
 
           const playerTotalProgress = this.raceManager.getTotalProgress('player');
@@ -435,11 +469,15 @@ export class GameEngine {
       this.updateCamera(telemetry, cameraMode, clampedDt);
       this.updateShadowTarget(telemetry.position);
       this.renderer.render(this.scene, this.camera);
+
+      if (race.state === 'FINISHED' && telemetry.speedKmh <= 1.0) {
+        this.finishedCoastSettled = true;
+        this.sound.silenceContinuous();
+      }
       return { telemetry, race };
     }
 
     this.sound.silenceContinuous();
-    this.renderer.render(this.scene, this.camera);
     return {
       telemetry: this.physics.getTelemetry(),
       race: this.raceManager.getSnapshot(),
@@ -459,6 +497,7 @@ export class GameEngine {
     if (trackChanged) {
       this.scene.remove(this.track.group);
       this.track.dispose();
+      clearPropCache();
 
       this.trackConfig = selectedTrack;
       this.currentTrackId = selectedTrack.id;
@@ -467,6 +506,7 @@ export class GameEngine {
       this.scene.add(this.track.group);
 
       this.physics = new VehiclePhysics(effectiveSpecs, this.track);
+      this.playerLastSampleIndex = -1;
       this.raceManager.setTrack(this.trackConfig);
     } else {
       this.physics.setSpecs(effectiveSpecs);
@@ -542,24 +582,38 @@ export class GameEngine {
 
   private resolveCarCollisions(): void {
     const pTel = this.physics.getTelemetry();
-    const bodies: CollisionBody[] = [
-      {
-        id: 'player',
-        x: pTel.position.x,
-        z: pTel.position.z,
-        heading: pTel.heading,
-        isPlayer: true,
-      },
-      ...this.aiRacers.map((ai) => ({
-        id: ai.id,
-        x: ai.position.x,
-        z: ai.position.z,
-        heading: ai.heading,
+    const needed = 1 + this.aiRacers.length;
+    while (this.collisionBodies.length < needed) {
+      this.collisionBodies.push({
+        id: '',
+        x: 0,
+        z: 0,
+        heading: 0,
         isPlayer: false,
-        ai,
-      })),
-    ];
+      });
+    }
+    this.collisionBodies.length = needed;
 
+    const pBody = this.collisionBodies[0];
+    pBody.id = 'player';
+    pBody.x = pTel.position.x;
+    pBody.z = pTel.position.z;
+    pBody.heading = pTel.heading;
+    pBody.isPlayer = true;
+    pBody.ai = undefined;
+
+    for (let i = 0; i < this.aiRacers.length; i++) {
+      const ai = this.aiRacers[i];
+      const body = this.collisionBodies[i + 1];
+      body.id = ai.id;
+      body.x = ai.position.x;
+      body.z = ai.position.z;
+      body.heading = ai.heading;
+      body.isPlayer = false;
+      body.ai = ai;
+    }
+
+    const bodies = this.collisionBodies;
     const circleOffset = 1.08;
     const radius = 0.98;
     const minDist = radius * 2;
@@ -579,21 +633,25 @@ export class GameEngine {
         const bFx = -Math.sin(b.heading) * circleOffset;
         const bFz = -Math.cos(b.heading) * circleOffset;
 
-        const aCenters = [
-          [a.x + aFx, a.z + aFz],
-          [a.x - aFx, a.z - aFz],
-        ];
-        const bCenters = [
-          [b.x + bFx, b.z + bFz],
-          [b.x - bFx, b.z - bFz],
-        ];
+        const a0x = a.x + aFx;
+        const a0z = a.z + aFz;
+        const a1x = a.x - aFx;
+        const a1z = a.z - aFz;
+        const b0x = b.x + bFx;
+        const b0z = b.z + bFz;
+        const b1x = b.x - bFx;
+        const b1z = b.z - bFz;
 
         let maxOverlap = 0;
         let sepNx = 0;
         let sepNz = 0;
 
-        for (const [ax, az] of aCenters) {
-          for (const [bx, bz] of bCenters) {
+        for (let aiIdx = 0; aiIdx < 2; aiIdx++) {
+          const ax = aiIdx === 0 ? a0x : a1x;
+          const az = aiIdx === 0 ? a0z : a1z;
+          for (let biIdx = 0; biIdx < 2; biIdx++) {
+            const bx = biIdx === 0 ? b0x : b1x;
+            const bz = biIdx === 0 ? b0z : b1z;
             const dx = bx - ax;
             const dz = bz - az;
             const dSq = dx * dx + dz * dz;
@@ -768,9 +826,14 @@ export class GameEngine {
     this.effects.dispose();
     this.ghostManager.dispose();
     this.track.dispose();
+    clearPropCache();
     this.playerVisual.dispose();
     for (const ai of this.aiRacers) {
       ai.dispose();
+    }
+    if (this.sunLight.shadow.map) {
+      this.sunLight.shadow.map.dispose();
+      this.sunLight.shadow.map = null;
     }
   }
 }

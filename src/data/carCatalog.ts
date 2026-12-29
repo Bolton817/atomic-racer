@@ -4,7 +4,7 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   // Tier 1 — Starter & Street Utility
   {
     id: 'hatchback',
-    name: 'Apex Hatch',
+    name: 'Hatchback',
     modelPath: '/models/cars/Car Hatchback by Kay Lousberg - BG0KAhmGDt.glb',
     tier: 1,
     price: 0,
@@ -13,10 +13,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   },
   {
     id: 'buggy',
-    name: 'Savanna Buggy',
+    name: 'Buggy',
     modelPath: '/models/cars/Buggy by Nick Slough - eZ_13w7qZh7.glb',
     tier: 1,
-    price: 1800,
+    price: 20000,
     rotationOffsetY: -Math.PI / 2,
     specs: {
       maxSpeed: 214,
@@ -29,10 +29,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   },
   {
     id: 'jeep',
-    name: 'Rift Valley 4x4',
+    name: 'Jeep',
     modelPath: '/models/cars/Jeep by Zsky - AcSdGGrgYP.glb',
     tier: 1,
-    price: 2400,
+    price: 28000,
     rotationOffsetY: Math.PI,
     specs: {
       maxSpeed: 216,
@@ -45,10 +45,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   },
   {
     id: 'truck',
-    name: 'Expressway Hauler',
+    name: 'Truck',
     modelPath: '/models/cars/Truck by sugamo - fbDxapxkwY9.glb',
     tier: 1,
-    price: 2800,
+    price: 35000,
     rotationOffsetY: 1.269,
     specs: {
       maxSpeed: 218,
@@ -63,10 +63,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   // Tier 2 — Interceptor & Heavy Touring
   {
     id: 'police_interceptor',
-    name: 'Nairobi Interceptor',
+    name: 'Police Car',
     modelPath: '/models/cars/Police Car by Quaternius - BwwnUrWGmV.glb',
     tier: 2,
-    price: 4500,
+    price: 48000,
     rotationOffsetY: Math.PI,
     specs: {
       maxSpeed: 230,
@@ -79,10 +79,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   },
   {
     id: 'humvee',
-    name: 'Kifaru Tactical',
+    name: 'Humvee',
     modelPath: '/models/cars/Humvee by madtrollstudio - Ebryot9iKM.glb',
     tier: 2,
-    price: 5200,
+    price: 62000,
     rotationOffsetY: Math.PI / 2,
     specs: {
       maxSpeed: 226,
@@ -95,10 +95,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   },
   {
     id: 'range_rover',
-    name: 'Highland Rover',
+    name: 'Range Rover',
     modelPath: '/models/cars/Range Rover by IvOfficial - 8zk4o6nALW.glb',
     tier: 2,
-    price: 6500,
+    price: 78000,
     rotationOffsetY: Math.PI,
     specs: {
       maxSpeed: 234,
@@ -113,10 +113,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   // Tier 3 — Performance & Grand Touring
   {
     id: 'mazda_rx7',
-    name: 'RX-7 Spirit',
+    name: 'Mazda RX-7',
     modelPath: '/models/cars/Mazda RX-7 by IvOfficial - SnIoWlh7S2.glb',
     tier: 3,
-    price: 9500,
+    price: 95000,
     rotationOffsetY: Math.PI,
     specs: {
       maxSpeed: 252,
@@ -129,10 +129,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   },
   {
     id: 'camaro_zl1',
-    name: 'Camaro ZL1',
+    name: 'Chevrolet Camaro ZL1 2017',
     modelPath: '/models/cars/Camaro ZL1 2017 by Kris Tong - 7bF7UVAoYRG.glb',
     tier: 3,
-    price: 11000,
+    price: 115000,
     rotationOffsetY: 1.134,
     specs: {
       maxSpeed: 258,
@@ -145,10 +145,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   },
   {
     id: 'range_rover_svr',
-    name: 'Highland Rover SVR',
-    modelPath: '/models/cars/Range Rover by IvOfficial - 8zk4o6nALW (1).glb',
+    name: 'Range Rover Sport SVR',
+    modelPath: '/models/cars/Range Rover by IvOfficial - 8zk4o6nALW.glb',
     tier: 3,
-    price: 12500,
+    price: 135000,
     rotationOffsetY: Math.PI,
     specs: {
       maxSpeed: 254,
@@ -161,10 +161,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   },
   {
     id: 'rolls_royce',
-    name: 'Phantom Sovereign',
+    name: 'Rolls-Royce Phantom',
     modelPath: '/models/cars/Rolls Royce by David Sirera - 3DtJTlxgO_U.glb',
     tier: 3,
-    price: 15000,
+    price: 165000,
     rotationOffsetY: Math.PI,
     specs: {
       maxSpeed: 260,
@@ -179,10 +179,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   // Tier 4 — Hyper & Legends
   {
     id: 'dominus_v2',
-    name: 'Dominus GT',
+    name: 'Dominus Body v2',
     modelPath: '/models/cars/Dominus Body v2 by Max M83 - 1Gvsbc72Alm.glb',
     tier: 4,
-    price: 20000,
+    price: 195000,
     rotationOffsetY: 2.543,
     specs: {
       maxSpeed: 274,
@@ -198,7 +198,7 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
     name: 'Giga Pig Ultimate',
     modelPath: '/models/cars/Giga Pig Ultimate by Nick Slough - 7gKBDgP5jDR.glb',
     tier: 4,
-    price: 24000,
+    price: 220000,
     rotationOffsetY: Math.PI,
     specs: {
       maxSpeed: 278,
@@ -211,10 +211,10 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   },
   {
     id: 'aventador',
-    name: 'Aventador V12',
+    name: 'Lamborghini Aventador',
     modelPath: '/models/cars/CAR Model by Ignition Labs - 5zUWP5UsLg-.glb',
     tier: 4,
-    price: 32000,
+    price: 250000,
     rotationOffsetY: Math.PI,
     specs: {
       maxSpeed: 292,

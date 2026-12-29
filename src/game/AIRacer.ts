@@ -210,9 +210,9 @@ export class AIRacer {
     );
 
     // Inspect upcoming curvature to brake naturally before sharp bends
-    const cur1 = Math.abs(this.track.getSampleAtProgress((this.trackProgress + 16 / trackLen) % 1).curvature);
-    const cur2 = Math.abs(this.track.getSampleAtProgress((this.trackProgress + 38 / trackLen) % 1).curvature);
-    const cur3 = Math.abs(this.track.getSampleAtProgress((this.trackProgress + 62 / trackLen) % 1).curvature);
+    const cur1 = Math.abs(this.track.getCurvatureAtProgress((this.trackProgress + 16 / trackLen) % 1));
+    const cur2 = Math.abs(this.track.getCurvatureAtProgress((this.trackProgress + 38 / trackLen) % 1));
+    const cur3 = Math.abs(this.track.getCurvatureAtProgress((this.trackProgress + 62 / trackLen) % 1));
     const maxCurvature = Math.max(cur1, cur2, cur3 * 0.85);
 
     const cornerFactor = THREE.MathUtils.clamp(1.0 - Math.max(0, maxCurvature - 0.032) * 3.4, 0.56, 1.0);

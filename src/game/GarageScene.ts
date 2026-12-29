@@ -14,6 +14,8 @@ const DRAG_SENSITIVITY = 0.0095;
 const INERTIA_DAMPING = 6.0;
 const AUTO_RESUME_DELAY = 1.6;
 
+export type ShowroomFraming = 'home' | 'garage' | 'customize';
+
 export class GarageScene {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
@@ -25,6 +27,12 @@ export class GarageScene {
   private currentVisual: CarVisual | null = null;
   private currentCarId: string | null = null;
   private graphicsQuality: GraphicsQuality = 'medium';
+
+  private framing: ShowroomFraming = 'home';
+  private readonly cameraPos = new THREE.Vector3();
+  private readonly cameraTargetPos = new THREE.Vector3();
+  private readonly lookAtPos = new THREE.Vector3();
+  private readonly lookAtTargetPos = new THREE.Vector3();
 
   private orbitAngle = -0.58; // Flattering front 3/4 view
   private angularVelocity = 0;
@@ -51,7 +59,11 @@ export class GarageScene {
       0.2,
       80
     );
-    this.updateCameraFraming(window.innerWidth, window.innerHeight);
+    this.updateCameraTargets(window.innerWidth, window.innerHeight);
+    this.cameraPos.copy(this.cameraTargetPos);
+    this.lookAtPos.copy(this.lookAtTargetPos);
+    this.camera.position.copy(this.cameraPos);
+    this.camera.lookAt(this.lookAtPos);
 
     // Dark matte studio floor
     const floorGeo = this.track(new THREE.CircleGeometry(28, 48));
@@ -188,11 +200,32 @@ export class GarageScene {
     this.currentVisual?.setUnderglow(hex);
   }
 
+  public setFraming(framing: ShowroomFraming, instant = false): void {
+    this.framing = framing;
+    this.updateCameraTargets(window.innerWidth, window.innerHeight);
+    if (instant) {
+      this.cameraPos.copy(this.cameraTargetPos);
+      this.lookAtPos.copy(this.lookAtTargetPos);
+      this.camera.position.copy(this.cameraPos);
+      this.camera.lookAt(this.lookAtPos);
+    }
+  }
+
+  public nudgeCarousel(direction: -1 | 1): void {
+    this.orbitAngle = -0.58 - direction * 0.36;
+    this.angularVelocity = direction * 2.2;
+    this.idleTimer = 0;
+  }
+
   public resize(width: number, height: number): void {
     const safeH = Math.max(height, 1);
     const preset = getGraphicsPreset(this.graphicsQuality);
     this.camera.aspect = width / safeH;
-    this.updateCameraFraming(width, safeH);
+    this.updateCameraTargets(width, safeH);
+    this.cameraPos.copy(this.cameraTargetPos);
+    this.lookAtPos.copy(this.lookAtTargetPos);
+    this.camera.position.copy(this.cameraPos);
+    this.camera.lookAt(this.lookAtPos);
     this.camera.updateProjectionMatrix();
     applyRendererGraphics(this.renderer, preset, width, safeH);
   }
@@ -213,30 +246,60 @@ export class GarageScene {
       }
     }
 
+    const lerpAlpha = 1 - Math.exp(-8.0 * safeDt);
+    this.cameraPos.lerp(this.cameraTargetPos, lerpAlpha);
+    this.lookAtPos.lerp(this.lookAtTargetPos, lerpAlpha);
+    this.camera.position.copy(this.cameraPos);
+    this.camera.lookAt(this.lookAtPos);
+
     this.turntableGroup.rotation.y = this.orbitAngle;
     this.renderer.render(this.scene, this.camera);
   }
 
-  public dispose(): void {
-    this.detachDragTarget();
+  public releaseCarVisual(): void {
     if (this.currentVisual) {
       this.turntableGroup.remove(this.currentVisual.root);
       this.currentVisual.dispose();
       this.currentVisual = null;
     }
+    this.currentCarId = null;
+    if (this.keyLight.shadow.map) {
+      this.keyLight.shadow.map.dispose();
+      this.keyLight.shadow.map = null;
+    }
+  }
+
+  public dispose(): void {
+    this.detachDragTarget();
+    this.releaseCarVisual();
     for (const d of this.disposables) {
       d.dispose();
     }
     this.disposables.length = 0;
   }
 
-  private updateCameraFraming(width: number, height: number): void {
+  private updateCameraTargets(width: number, height: number): void {
     const aspect = width / Math.max(height, 1);
-    // Shift camera target slightly right so the car sits in the open left/center area
+
+    if (this.framing === 'home') {
+      const distance = aspect >= 1.7 ? 6.5 : 7.2;
+      this.cameraTargetPos.set(0, 2.05, distance);
+      this.lookAtTargetPos.set(0, 0.58, 0);
+      return;
+    }
+
+    if (this.framing === 'garage') {
+      const distance = aspect >= 1.7 ? 7.6 : 8.3;
+      this.cameraTargetPos.set(0, 2.25, distance);
+      this.lookAtTargetPos.set(0, -0.35, 0);
+      return;
+    }
+
+    // 'customize': shift target right so car sits left of the Upgrades/Paint drawer
     const targetOffsetX = aspect >= 1.35 ? 1.45 : 0.9;
     const distance = aspect >= 1.7 ? 7.4 : 8.1;
-    this.camera.position.set(targetOffsetX, 2.35, distance);
-    this.camera.lookAt(targetOffsetX, 0.72, 0);
+    this.cameraTargetPos.set(targetOffsetX, 2.3, distance);
+    this.lookAtTargetPos.set(targetOffsetX, 0.35, 0);
   }
 
   private buildTurntable(): void {

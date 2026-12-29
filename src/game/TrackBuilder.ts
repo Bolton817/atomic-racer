@@ -9,9 +9,10 @@ import type {
 } from '../types/game';
 import {
   BUILDING_MODELS,
-  disposePropGroup,
-  loadNormalizedProp,
+  createInstancedPropGroup,
+  type InstancedPropOptions,
   PROP_MODELS,
+  type PropPlacement,
   TREE_MODELS,
 } from './PropLoader';
 
@@ -46,8 +47,26 @@ export class TrackBuilder {
   private readonly sampleCount = 720;
   private readonly totalLength: number;
   private readonly disposables: Array<{ dispose: () => void }> = [];
-  private readonly propGroups: THREE.Group[] = [];
+  private readonly anisotropy: number;
   private disposed = false;
+  private readonly sampleScratch: TrackSample = {
+    t: 0,
+    position: new THREE.Vector3(),
+    tangent: new THREE.Vector3(),
+    right: new THREE.Vector3(),
+    up: new THREE.Vector3(),
+    curvature: 0,
+  };
+  private readonly closestScratch: ClosestTrackPoint = {
+    point: new THREE.Vector3(),
+    tangent: new THREE.Vector3(),
+    right: new THREE.Vector3(),
+    up: new THREE.Vector3(),
+    lateralOffset: 0,
+    t: 0,
+    sampleIndex: 0,
+    curvature: 0,
+  };
 
   constructor(config: TrackConfig = getTrackById('nairobi'), maxAnisotropy = 4) {
     this.config = config;
@@ -56,6 +75,7 @@ export class TrackBuilder {
     this.sunDirection = new THREE.Vector3(...config.theme.sunDirection).normalize();
 
     const anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+    this.anisotropy = anisotropy;
     const controlPoints = config.controlPoints.map(([x, y, z]) => new THREE.Vector3(x, y, z));
     this.curve = new THREE.CatmullRomCurve3(controlPoints, true, 'centripetal', 0.5);
     this.totalLength = this.curve.getLength();
@@ -69,9 +89,8 @@ export class TrackBuilder {
     this.buildViaductPillars();
     this.buildStreetlightFallback();
     this.buildCityLandmark(anisotropy);
-    this.buildProceduralSkylineFallback(anisotropy);
 
-    // Async non-blocking GLB trackside props, trees & skyline buildings
+    // Async non-blocking GLB instanced trackside props, trees & skyline buildings
     void this.populateGlbProps();
     void this.populateGlbTrees();
     void this.populateGlbSkyline();
@@ -85,7 +104,7 @@ export class TrackBuilder {
     return this.getGridPose(3);
   }
 
-  public getSampleAtProgress(t: number): TrackSample {
+  public getSampleAtProgress(t: number, out: TrackSample = this.sampleScratch): TrackSample {
     const normT = ((t % 1) + 1) % 1;
     const fIdx = normT * this.sampleCount;
     const i0 = Math.floor(fIdx) % this.sampleCount;
@@ -94,20 +113,22 @@ export class TrackBuilder {
 
     const s0 = this.samples[i0];
     const s1 = this.samples[i1];
-    const position = s0.position.clone().lerp(s1.position, frac);
-    const tangent = s0.tangent.clone().lerp(s1.tangent, frac).normalize();
-    const right = new THREE.Vector3().crossVectors(tangent, WORLD_UP).normalize();
-    const up = new THREE.Vector3().crossVectors(right, tangent).normalize();
-    const curvature = s0.curvature * (1 - frac) + s1.curvature * frac;
+    out.t = normT;
+    out.position.copy(s0.position).lerp(s1.position, frac);
+    out.tangent.copy(s0.tangent).lerp(s1.tangent, frac).normalize();
+    out.right.crossVectors(out.tangent, WORLD_UP).normalize();
+    out.up.crossVectors(out.right, out.tangent).normalize();
+    out.curvature = s0.curvature * (1 - frac) + s1.curvature * frac;
+    return out;
+  }
 
-    return {
-      t: normT,
-      position,
-      tangent,
-      right,
-      up,
-      curvature,
-    };
+  public getCurvatureAtProgress(t: number): number {
+    const normT = ((t % 1) + 1) % 1;
+    const fIdx = normT * this.sampleCount;
+    const i0 = Math.floor(fIdx) % this.sampleCount;
+    const i1 = (i0 + 1) % this.sampleCount;
+    const frac = fIdx - Math.floor(fIdx);
+    return this.samples[i0].curvature * (1 - frac) + this.samples[i1].curvature * frac;
   }
 
   public getGridPose(slotIndex: number): StartPose {
@@ -158,13 +179,17 @@ export class TrackBuilder {
     };
   }
 
-  public getClosestTrackPoint(pos: THREE.Vector3, hintIndex?: number): ClosestTrackPoint {
+  public getClosestTrackPoint(
+    pos: THREE.Vector3,
+    hintIndex?: number,
+    windowRadius = 12,
+    out: ClosestTrackPoint = this.closestScratch
+  ): ClosestTrackPoint {
     const count = this.sampleCount;
     let bestIdx = 0;
     let bestDistSq = Infinity;
 
     if (hintIndex !== undefined && hintIndex >= 0 && hintIndex < count) {
-      const windowRadius = 32;
       for (let offset = -windowRadius; offset <= windowRadius; offset++) {
         const idx = (hintIndex + offset + count) % count;
         const p = this.samples[idx].position;
@@ -216,30 +241,21 @@ export class TrackBuilder {
     const interpTarget = frac >= 0 ? sNext : sPrev;
     const w = Math.abs(frac);
 
-    const point = s0.position.clone().lerp(interpTarget.position, w);
-    const tangent = s0.tangent.clone().lerp(interpTarget.tangent, w).normalize();
-    const right = new THREE.Vector3().crossVectors(tangent, WORLD_UP).normalize();
-    const up = new THREE.Vector3().crossVectors(right, tangent).normalize();
+    out.point.copy(s0.position).lerp(interpTarget.position, w);
+    out.tangent.copy(s0.tangent).lerp(interpTarget.tangent, w).normalize();
+    out.right.crossVectors(out.tangent, WORLD_UP).normalize();
+    out.up.crossVectors(out.right, out.tangent).normalize();
 
-    const offsetVecX = pos.x - point.x;
-    const offsetVecY = pos.y - point.y;
-    const offsetVecZ = pos.z - point.z;
-    const lateralOffset = offsetVecX * right.x + offsetVecY * right.y + offsetVecZ * right.z;
+    const offsetVecX = pos.x - out.point.x;
+    const offsetVecY = pos.y - out.point.y;
+    const offsetVecZ = pos.z - out.point.z;
+    out.lateralOffset = offsetVecX * out.right.x + offsetVecY * out.right.y + offsetVecZ * out.right.z;
 
     const rawT = s0.t + (frac >= 0 ? w / count : -w / count);
-    const t = ((rawT % 1) + 1) % 1;
-    const curvature = s0.curvature * (1 - w) + interpTarget.curvature * w;
-
-    return {
-      point,
-      tangent,
-      right,
-      up,
-      lateralOffset,
-      t,
-      sampleIndex: bestIdx,
-      curvature,
-    };
+    out.t = ((rawT % 1) + 1) % 1;
+    out.sampleIndex = bestIdx;
+    out.curvature = s0.curvature * (1 - w) + interpTarget.curvature * w;
+    return out;
   }
 
   public getMinTrackClearanceXZ(x: number, z: number, step = 4): number {
@@ -264,10 +280,6 @@ export class TrackBuilder {
 
   public dispose(): void {
     this.disposed = true;
-    for (const pg of this.propGroups) {
-      disposePropGroup(pg);
-    }
-    this.propGroups.length = 0;
     for (const d of this.disposables) {
       d.dispose();
     }
@@ -332,12 +344,36 @@ export class TrackBuilder {
       ctx.fillRect(cx - 22, 0, 44, 512);
     }
 
-    for (let i = 0; i < 14000; i++) {
-      const x = Math.floor(rng() * 512);
-      const y = Math.floor(rng() * 512);
+    // Fast pre-baked 128x128 ImageData asphalt grain tile repeated via createPattern
+    const tile = document.createElement('canvas');
+    tile.width = 128;
+    tile.height = 128;
+    const tCtx = tile.getContext('2d')!;
+    const imgData = tCtx.createImageData(128, 128);
+    const data = imgData.data;
+    for (let i = 0; i < 875; i++) {
+      const x = Math.floor(rng() * 127);
+      const y = Math.floor(rng() * 127);
       const shade = 20 + Math.floor(rng() * 34);
-      ctx.fillStyle = `rgba(${shade},${shade + 2},${shade + 6},0.45)`;
-      ctx.fillRect(x, y, 2, 2);
+      const r = shade;
+      const g = shade + 2;
+      const b = shade + 6;
+      const a = 115;
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const idx = ((y + dy) * 128 + (x + dx)) * 4;
+          data[idx] = r;
+          data[idx + 1] = g;
+          data[idx + 2] = b;
+          data[idx + 3] = a;
+        }
+      }
+    }
+    tCtx.putImageData(imgData, 0, 0);
+    const pattern = ctx.createPattern(tile, 'repeat');
+    if (pattern) {
+      ctx.fillStyle = pattern;
+      ctx.fillRect(0, 0, 512, 512);
     }
 
     // Shoulder lines
@@ -961,7 +997,7 @@ export class TrackBuilder {
     const mat = this.trackDisposable(
       new THREE.MeshStandardMaterial({ color: '#8f969e', roughness: 0.92, metalness: 0.05 })
     );
-    const instanced = new THREE.InstancedMesh(geo, mat, matrices.length);
+    const instanced = this.trackDisposable(new THREE.InstancedMesh(geo, mat, matrices.length));
     for (let i = 0; i < matrices.length; i++) instanced.setMatrixAt(i, matrices[i]);
     instanced.instanceMatrix.needsUpdate = true;
     instanced.receiveShadow = true;
@@ -992,7 +1028,7 @@ export class TrackBuilder {
     const headMat = this.trackDisposable(
       new THREE.MeshBasicMaterial({ color: this.config.theme.lampEmissiveColor })
     );
-    const heads = new THREE.InstancedMesh(headGeo, headMat, headTransforms.length);
+    const heads = this.trackDisposable(new THREE.InstancedMesh(headGeo, headMat, headTransforms.length));
     for (let i = 0; i < headTransforms.length; i++) heads.setMatrixAt(i, headTransforms[i]);
     heads.instanceMatrix.needsUpdate = true;
     this.group.add(heads);
@@ -1199,7 +1235,7 @@ export class TrackBuilder {
       })
     );
 
-    const mesh = new THREE.InstancedMesh(boxGeo, mat, placements.length);
+    const mesh = this.trackDisposable(new THREE.InstancedMesh(boxGeo, mat, placements.length));
     const dummy = new THREE.Object3D();
     for (let i = 0; i < placements.length; i++) {
       const b = placements[i];
@@ -1254,13 +1290,13 @@ export class TrackBuilder {
 
     const trunkGeo = this.trackDisposable(new THREE.CylinderGeometry(0.28, 0.55, 5.4, 6));
     const trunkMat = this.trackDisposable(new THREE.MeshStandardMaterial({ color: '#4a3525', roughness: 0.95 }));
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, trunkMats.length);
+    const trunks = this.trackDisposable(new THREE.InstancedMesh(trunkGeo, trunkMat, trunkMats.length));
     for (let i = 0; i < trunkMats.length; i++) trunks.setMatrixAt(i, trunkMats[i]);
     trunks.instanceMatrix.needsUpdate = true;
 
     const canopyGeo = this.trackDisposable(new THREE.DodecahedronGeometry(4.6, 1));
     const canopyMat = this.trackDisposable(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 }));
-    const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, canopyMats.length);
+    const canopies = this.trackDisposable(new THREE.InstancedMesh(canopyGeo, canopyMat, canopyMats.length));
     for (let i = 0; i < canopyMats.length; i++) {
       canopies.setMatrixAt(i, canopyMats[i]);
       canopies.setColorAt(i, canopyColors[i]);
@@ -1271,22 +1307,48 @@ export class TrackBuilder {
     this.group.add(trunks, canopies);
   }
 
+  private async mountInstancedBatches(
+    container: THREE.Group,
+    batches: Array<{
+      modelPath: string;
+      placements: PropPlacement[];
+      options: InstancedPropOptions;
+    }>
+  ): Promise<boolean> {
+    const jobs = batches
+      .filter((b) => b.placements.length > 0)
+      .map((b) =>
+        createInstancedPropGroup(b.modelPath, b.placements, b.options).then((batch) => {
+          if (!batch) return false;
+          if (this.disposed) {
+            batch.dispose();
+            return false;
+          }
+          this.trackDisposable(batch);
+          container.add(batch.group);
+          return true;
+        })
+      );
+
+    const results = await Promise.all(jobs);
+    return results.some(Boolean);
+  }
+
   private async populateGlbProps(): Promise<void> {
     const theme = this.config.theme;
     const isNightOrDusk = this.config.id === 'tokyo' || this.config.id === 'dubai';
     const propContainer = new THREE.Group();
-    this.propGroups.push(propContainer);
     this.group.add(propContainer);
 
-    const mount = (node: THREE.Group | null, pos: THREE.Vector3, yaw: number) => {
-      if (!node || this.disposed) return;
-      node.position.copy(pos);
-      node.rotation.y = yaw;
-      propContainer.add(node);
-    };
+    const standPlacements: PropPlacement[] = [];
+    const lampPostPlacements: PropPlacement[] = [];
+    const streetlightPlacements: PropPlacement[] = [];
+    const barrierPlacements: PropPlacement[] = [];
+    const conePlacements: PropPlacement[] = [];
+    const trafficLightPlacements: PropPlacement[] = [];
+    const stopSignPlacements: PropPlacement[] = [];
 
     const edge = this.roadWidth * 0.5 + 1.05;
-    const jobs: Array<Promise<void>> = [];
 
     // 1. Low Poly Sports Stands flanking both sides of Start/Finish straightaway facing the track
     const standOffsets = [-0.015, 0.015, 0.04];
@@ -1296,30 +1358,33 @@ export class TrackBuilder {
       for (const side of [-1, 1]) {
         const pos = s.position.clone().addScaledVector(s.right, side * (this.roadWidth * 0.5 + 9.5));
         pos.y = s.position.y - 0.1;
-        jobs.push(
-          loadNormalizedProp(PROP_MODELS.sportsStands, 8.8, {
-            castShadow: true,
-            receiveShadow: true,
-          }).then((m) => mount(m, pos, yawBase + (side > 0 ? -Math.PI / 2 : Math.PI / 2)))
-        );
+        standPlacements.push({
+          position: pos,
+          rotationY: yawBase + (side > 0 ? -Math.PI / 2 : Math.PI / 2),
+          scale: 8.8,
+        });
       }
     }
 
     // 2. Streetlights & Lamp posts along outer edges
     let sideFlip = 1;
+    let lightIndex = 0;
     for (let i = 10; i < this.sampleCount - 6; i += 24) {
       const s = this.samples[i];
       const yaw = Math.atan2(-s.tangent.x, -s.tangent.z);
       const pos = s.position.clone().addScaledVector(s.right, sideFlip * edge);
-      const useLampPost = (i / 24) % 2 === 0;
-      const model = useLampPost ? PROP_MODELS.lampPost : PROP_MODELS.streetlight;
-      jobs.push(
-        loadNormalizedProp(model, 7.8, {
-          castShadow: false,
-          emissiveColor: isNightOrDusk ? theme.lampEmissiveColor : undefined,
-          emissiveIntensity: isNightOrDusk ? 0.45 : 0,
-        }).then((m) => mount(m, pos, yaw + (sideFlip > 0 ? -Math.PI / 2 : Math.PI / 2)))
-      );
+      const useLampPost = lightIndex % 2 === 0;
+      lightIndex++;
+      const placement: PropPlacement = {
+        position: pos,
+        rotationY: yaw + (sideFlip > 0 ? -Math.PI / 2 : Math.PI / 2),
+        scale: 7.8,
+      };
+      if (useLampPost) {
+        lampPostPlacements.push(placement);
+      } else {
+        streetlightPlacements.push(placement);
+      }
       sideFlip *= -1;
     }
 
@@ -1338,20 +1403,20 @@ export class TrackBuilder {
         const barrierPos = s.position
           .clone()
           .addScaledVector(s.right, outsideSide * (this.drivableHalfWidth + 1.45));
-        jobs.push(
-          loadNormalizedProp(PROP_MODELS.streetBarrier, 1.5, { castShadow: false }).then((m) =>
-            mount(m, barrierPos, yaw + Math.PI / 2)
-          )
-        );
+        barrierPlacements.push({
+          position: barrierPos,
+          rotationY: yaw + Math.PI / 2,
+          scale: 1.5,
+        });
         const conePos = s.position
           .clone()
           .addScaledVector(s.right, outsideSide * (this.drivableHalfWidth + 0.95))
           .addScaledVector(s.tangent, 2.2);
-        jobs.push(
-          loadNormalizedProp(PROP_MODELS.cone, 0.95, { castShadow: false }).then((m) =>
-            mount(m, conePos, yaw)
-          )
-        );
+        conePlacements.push({
+          position: conePos,
+          rotationY: yaw,
+          scale: 0.95,
+        });
       }
     }
 
@@ -1362,24 +1427,55 @@ export class TrackBuilder {
       const yaw = Math.atan2(-s.tangent.x, -s.tangent.z);
       const side = n % 2 === 0 ? 1 : -1;
       const pos = s.position.clone().addScaledVector(s.right, side * (this.roadWidth * 0.5 + 2.4));
-      const isTrafficLight = n % 2 === 0;
-      jobs.push(
-        loadNormalizedProp(
-          isTrafficLight ? PROP_MODELS.trafficLight : PROP_MODELS.stopSign,
-          isTrafficLight ? 6.2 : 3.4,
-          { castShadow: false }
-        ).then((m) => mount(m, pos, yaw))
-      );
+      if (n % 2 === 0) {
+        trafficLightPlacements.push({ position: pos, rotationY: yaw, scale: 6.2 });
+      } else {
+        stopSignPlacements.push({ position: pos, rotationY: yaw, scale: 3.4 });
+      }
     });
 
-    await Promise.allSettled(jobs);
+    const lightOptions: InstancedPropOptions = {
+      castShadow: false,
+      receiveShadow: true,
+      emissiveColor: isNightOrDusk ? theme.lampEmissiveColor : undefined,
+      emissiveIntensity: isNightOrDusk ? 0.45 : 0,
+    };
+
+    await this.mountInstancedBatches(propContainer, [
+      {
+        modelPath: PROP_MODELS.sportsStands,
+        placements: standPlacements,
+        options: { castShadow: false, receiveShadow: true },
+      },
+      { modelPath: PROP_MODELS.lampPost, placements: lampPostPlacements, options: lightOptions },
+      { modelPath: PROP_MODELS.streetlight, placements: streetlightPlacements, options: lightOptions },
+      {
+        modelPath: PROP_MODELS.streetBarrier,
+        placements: barrierPlacements,
+        options: { castShadow: false, receiveShadow: true },
+      },
+      {
+        modelPath: PROP_MODELS.cone,
+        placements: conePlacements,
+        options: { castShadow: false, receiveShadow: true },
+      },
+      {
+        modelPath: PROP_MODELS.trafficLight,
+        placements: trafficLightPlacements,
+        options: { castShadow: false, receiveShadow: true },
+      },
+      {
+        modelPath: PROP_MODELS.stopSign,
+        placements: stopSignPlacements,
+        options: { castShadow: false, receiveShadow: true },
+      },
+    ]);
   }
 
   private async populateGlbSkyline(): Promise<void> {
     const theme = this.config.theme;
     const rng = createRng(hashSeed(this.config.id + '_glb_skyline'));
     const skylineContainer = new THREE.Group();
-    this.propGroups.push(skylineContainer);
     this.group.add(skylineContainer);
 
     const bldgPool = [
@@ -1395,7 +1491,7 @@ export class TrackBuilder {
       BUILDING_MODELS.smallBuilding,
     ];
 
-    const jobs: Array<Promise<void>> = [];
+    const groupedBuildings = new Map<string, PropPlacement[]>();
     const targetCount = this.config.id === 'monaco' ? 28 : 42;
     let placed = 0;
     let attempts = 0;
@@ -1413,53 +1509,72 @@ export class TrackBuilder {
       const yaw = (rng() - 0.5) * Math.PI * 0.5;
       placed++;
 
-      jobs.push(
-        loadNormalizedProp(modelPath, targetHeight, {
-          castShadow: false,
-          receiveShadow: true,
-          tintColor: theme.buildingTint,
-          tintStrength: this.config.id === 'tokyo' ? 0.5 : 0.2,
-          emissiveColor: theme.buildingEmissive,
-          emissiveIntensity: theme.buildingEmissiveIntensity,
-        }).then((node) => {
-          if (!node || this.disposed) return;
-          node.position.set(x, 0, z);
-          node.rotation.y = yaw;
-          skylineContainer.add(node);
-        })
-      );
+      let list = groupedBuildings.get(modelPath);
+      if (!list) {
+        list = [];
+        groupedBuildings.set(modelPath, list);
+      }
+      list.push({
+        position: new THREE.Vector3(x, 0, z),
+        rotationY: yaw,
+        scale: targetHeight,
+      });
+    }
+
+    const buildingOptions: InstancedPropOptions = {
+      castShadow: false,
+      receiveShadow: true,
+      tintColor: theme.buildingTint,
+      tintStrength: this.config.id === 'tokyo' ? 0.5 : 0.2,
+      emissiveColor: theme.buildingEmissive,
+      emissiveIntensity: theme.buildingEmissiveIntensity,
+    };
+
+    const batches: Array<{
+      modelPath: string;
+      placements: PropPlacement[];
+      options: InstancedPropOptions;
+    }> = [];
+
+    for (const [modelPath, placements] of groupedBuildings) {
+      batches.push({ modelPath, placements, options: buildingOptions });
     }
 
     // Place construction cranes in Nairobi and Dubai skylines
     if (theme.includeCrane) {
+      const cranePlacements: PropPlacement[] = [];
       const craneCoords: Array<[number, number]> = [
         [-78, -320],
         [490, -240],
       ];
       for (const [cx, cz] of craneCoords) {
         if (this.getMinTrackClearanceXZ(cx, cz, 3) < 28) continue;
-        jobs.push(
-          loadNormalizedProp(BUILDING_MODELS.crane, 68, {
-            castShadow: false,
-            receiveShadow: false,
-          }).then((node) => {
-            if (!node || this.disposed) return;
-            node.position.set(cx, 0, cz);
-            node.rotation.y = rng() * Math.PI * 2;
-            skylineContainer.add(node);
-          })
-        );
+        cranePlacements.push({
+          position: new THREE.Vector3(cx, 0, cz),
+          rotationY: rng() * Math.PI * 2,
+          scale: 68,
+        });
+      }
+      if (cranePlacements.length > 0) {
+        batches.push({
+          modelPath: BUILDING_MODELS.crane,
+          placements: cranePlacements,
+          options: { castShadow: false, receiveShadow: false },
+        });
       }
     }
 
-    await Promise.allSettled(jobs);
+    const anyLoaded = await this.mountInstancedBatches(skylineContainer, batches);
+    if (!this.disposed && !anyLoaded) {
+      // Fallback to procedural skyline boxes only if GLB skyline failed to load
+      this.buildProceduralSkylineFallback(this.anisotropy);
+    }
   }
 
   private async populateGlbTrees(): Promise<void> {
     const theme = this.config.theme;
     const rng = createRng(hashSeed(this.config.id + '_glb_trees'));
     const treeContainer = new THREE.Group();
-    this.propGroups.push(treeContainer);
     this.group.add(treeContainer);
 
     const treePool = [
@@ -1469,9 +1584,9 @@ export class TrackBuilder {
       TREE_MODELS.treeZskyB,
     ];
 
+    const groupedTrees = new Map<string, PropPlacement[]>();
     const step = this.config.id === 'nairobi' ? 8 : this.config.id === 'monaco' ? 10 : 18;
     const density = this.config.id === 'nairobi' ? 0.68 : this.config.id === 'monaco' ? 0.56 : 0.34;
-    const jobs: Array<Promise<boolean>> = [];
     let countPlaced = 0;
     const maxTrees = this.config.id === 'nairobi' ? 56 : this.config.id === 'monaco' ? 40 : 28;
 
@@ -1494,25 +1609,34 @@ export class TrackBuilder {
         const yaw = rng() * Math.PI * 2;
         countPlaced++;
 
-        jobs.push(
-          loadNormalizedProp(modelPath, targetHeight, {
-            castShadow: false,
-            receiveShadow: true,
-            tintColor: this.config.id === 'tokyo' ? '#1e293b' : undefined,
-            tintStrength: this.config.id === 'tokyo' ? 0.45 : 0,
-          }).then((node) => {
-            if (!node || this.disposed) return false;
-            node.position.set(tx, 0, tz);
-            node.rotation.y = yaw;
-            treeContainer.add(node);
-            return true;
-          })
-        );
+        let list = groupedTrees.get(modelPath);
+        if (!list) {
+          list = [];
+          groupedTrees.set(modelPath, list);
+        }
+        list.push({
+          position: new THREE.Vector3(tx, 0, tz),
+          rotationY: yaw,
+          scale: targetHeight,
+        });
       }
     }
 
-    const results = await Promise.all(jobs);
-    if (!this.disposed && !results.some(Boolean) && theme.includeAcacias) {
+    const treeOptions: InstancedPropOptions = {
+      castShadow: false,
+      receiveShadow: true,
+      tintColor: this.config.id === 'tokyo' ? '#1e293b' : undefined,
+      tintStrength: this.config.id === 'tokyo' ? 0.45 : 0,
+    };
+
+    const batches = Array.from(groupedTrees.entries()).map(([modelPath, placements]) => ({
+      modelPath,
+      placements,
+      options: treeOptions,
+    }));
+
+    const anyLoaded = await this.mountInstancedBatches(treeContainer, batches);
+    if (!this.disposed && !anyLoaded && theme.includeAcacias) {
       // Fallback to procedural acacia trees only if GLB trees failed to load
       this.buildAcaciaTrees();
     }

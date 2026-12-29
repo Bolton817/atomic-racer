@@ -1,5 +1,6 @@
 node_modules/
 dist/
 android/
+.asset-backups/
 .DS_Store
 *.local

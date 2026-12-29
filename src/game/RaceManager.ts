@@ -65,6 +65,8 @@ export class RaceManager {
 
   private onLapCompleted: ((info: LapCompleteInfo) => void) | null = null;
   private racers = new Map<string, RacerProgressState>();
+  private readonly standingsScratch: RacerProgressState[] = [];
+  private readonly minimapOpponentsScratch: MinimapOpponent[] = [];
   private lastSnapshot: RaceSnapshot;
 
   constructor(trackConfig: TrackConfig, saveManager: SaveManager) {
@@ -368,8 +370,11 @@ export class RaceManager {
       this.playerPosition = 1;
       return;
     }
-    const list = Array.from(this.racers.values());
-    list.sort((a, b) => {
+    this.standingsScratch.length = 0;
+    for (const racer of this.racers.values()) {
+      this.standingsScratch.push(racer);
+    }
+    this.standingsScratch.sort((a, b) => {
       if (a.finished && b.finished) {
         return (a.finishTimeMs ?? 0) - (b.finishTimeMs ?? 0);
       }
@@ -378,8 +383,14 @@ export class RaceManager {
       return b.totalProgress - a.totalProgress;
     });
 
-    const idx = list.findIndex((r) => r.isPlayer);
-    this.playerPosition = idx >= 0 ? idx + 1 : 4;
+    let foundPos = 4;
+    for (let i = 0; i < this.standingsScratch.length; i++) {
+      if (this.standingsScratch[i].isPlayer) {
+        foundPos = i + 1;
+        break;
+      }
+    }
+    this.playerPosition = foundPos;
   }
 
   private buildSnapshot(aiRacers: readonly AIRacer[]): RaceSnapshot {
@@ -388,16 +399,29 @@ export class RaceManager {
       ? Math.min(this.totalLaps, player.completedLaps + 1)
       : 1;
 
-    const opponents: MinimapOpponent[] =
-      this.raceMode === 'time_trial'
-        ? []
-        : aiRacers.map((ai) => ({
-            id: ai.id,
-            x: ai.position.x,
-            z: ai.position.z,
-            heading: ai.heading,
-            color: ai.minimapColor,
-          }));
+    if (this.raceMode === 'time_trial') {
+      this.minimapOpponentsScratch.length = 0;
+    } else {
+      while (this.minimapOpponentsScratch.length < aiRacers.length) {
+        this.minimapOpponentsScratch.push({
+          id: '',
+          x: 0,
+          z: 0,
+          heading: 0,
+          color: '',
+        });
+      }
+      this.minimapOpponentsScratch.length = aiRacers.length;
+      for (let i = 0; i < aiRacers.length; i++) {
+        const ai = aiRacers[i];
+        const opp = this.minimapOpponentsScratch[i];
+        opp.id = ai.id;
+        opp.x = ai.position.x;
+        opp.z = ai.position.z;
+        opp.heading = ai.heading;
+        opp.color = ai.minimapColor;
+      }
+    }
 
     return {
       raceMode: this.raceMode,
@@ -417,7 +441,7 @@ export class RaceManager {
       bestLapTimeMs: this.bestLapTimeMs,
       totalDriftSeconds: this.totalDriftSeconds,
       cash: this.saveManager.getCash(),
-      opponents,
+      opponents: this.minimapOpponentsScratch,
       result: this.result,
     };
   }
