@@ -25,6 +25,9 @@ export class GarageScene {
   private readonly disposables: Array<{ dispose: () => void }> = [];
 
   private currentVisual: CarVisual | null = null;
+  private pendingVisual: CarVisual | null = null;
+  private loadRequestId = 0;
+  private disposed = false;
   private currentCarId: string | null = null;
   private graphicsQuality: GraphicsQuality = 'medium';
 
@@ -155,32 +158,62 @@ export class GarageScene {
   }
 
   public showCar(carDef: CarDefinition, paintHex: string, underglowHex = 'none'): void {
-    if (this.currentCarId === carDef.id && this.currentVisual) {
-      this.currentVisual.setPaint(paintHex);
-      this.currentVisual.setUnderglow(underglowHex);
+    if (this.currentCarId === carDef.id && (this.currentVisual || this.pendingVisual)) {
+      this.currentVisual?.setPaint(paintHex);
+      this.currentVisual?.setUnderglow(underglowHex);
+      this.pendingVisual?.setPaint(paintHex);
+      this.pendingVisual?.setUnderglow(underglowHex);
       return;
     }
 
-    if (this.currentVisual) {
-      this.turntableGroup.remove(this.currentVisual.root);
-      this.currentVisual.dispose();
-      this.currentVisual = null;
+    const reqId = ++this.loadRequestId;
+    this.currentCarId = carDef.id;
+
+    if (this.pendingVisual) {
+      this.pendingVisual.dispose();
+      this.pendingVisual = null;
     }
 
-    this.currentCarId = carDef.id;
-    const visual = new CarVisual(carDef, {
+    const nextVisual = new CarVisual(carDef, {
       paintHex,
       underglowHex,
       enableUnderglowLight: true,
     });
-    visual.setUnderglowLightEnabled(getGraphicsPreset(this.graphicsQuality).underglowLightEnabled);
-    visual.root.position.set(0, TURNTABLE_HEIGHT, 0);
-    visual.root.rotation.y = 0;
-    this.turntableGroup.add(visual.root);
-    this.currentVisual = visual;
+    nextVisual.setUnderglowLightEnabled(getGraphicsPreset(this.graphicsQuality).underglowLightEnabled);
+
+    const commitVisual = (visual: CarVisual) => {
+      if (this.currentVisual) {
+        this.turntableGroup.remove(this.currentVisual.root);
+        this.currentVisual.dispose();
+        this.currentVisual = null;
+      }
+      visual.root.position.set(0, TURNTABLE_HEIGHT, 0);
+      visual.root.rotation.y = 0;
+      this.turntableGroup.add(visual.root);
+      this.currentVisual = visual;
+    };
+
+    if (nextVisual.isReady()) {
+      commitVisual(nextVisual);
+      return;
+    }
+
+    // Keep previous car on screen until the new GLB finishes loading (no red car flash!)
+    this.pendingVisual = nextVisual;
+    void nextVisual.ready.finally(() => {
+      if (reqId !== this.loadRequestId || this.disposed) {
+        nextVisual.dispose();
+        return;
+      }
+      if (this.pendingVisual === nextVisual) {
+        this.pendingVisual = null;
+      }
+      commitVisual(nextVisual);
+    });
   }
 
   public whenReady(): Promise<void> {
+    if (this.pendingVisual) return this.pendingVisual.ready;
     return this.currentVisual ? this.currentVisual.ready : Promise.resolve();
   }
 
@@ -190,14 +223,17 @@ export class GarageScene {
     applyRendererGraphics(this.renderer, preset, window.innerWidth, window.innerHeight);
     applyDirectionalShadowQuality(this.keyLight, preset);
     this.currentVisual?.setUnderglowLightEnabled(preset.underglowLightEnabled);
+    this.pendingVisual?.setUnderglowLightEnabled(preset.underglowLightEnabled);
   }
 
   public setPaint(paintHex: string): void {
     this.currentVisual?.setPaint(paintHex);
+    this.pendingVisual?.setPaint(paintHex);
   }
 
   public setUnderglow(hex: string): void {
     this.currentVisual?.setUnderglow(hex);
+    this.pendingVisual?.setUnderglow(hex);
   }
 
   public setFraming(framing: ShowroomFraming, instant = false): void {
@@ -257,6 +293,11 @@ export class GarageScene {
   }
 
   public releaseCarVisual(): void {
+    this.loadRequestId++;
+    if (this.pendingVisual) {
+      this.pendingVisual.dispose();
+      this.pendingVisual = null;
+    }
     if (this.currentVisual) {
       this.turntableGroup.remove(this.currentVisual.root);
       this.currentVisual.dispose();
@@ -270,6 +311,8 @@ export class GarageScene {
   }
 
   public dispose(): void {
+    this.disposed = true;
+    this.releaseCarVisual();
     this.detachDragTarget();
     this.releaseCarVisual();
     for (const d of this.disposables) {

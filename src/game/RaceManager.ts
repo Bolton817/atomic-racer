@@ -14,7 +14,7 @@ const TOTAL_LAPS = 3;
 const COUNTDOWN_DURATION_SEC = 3.0;
 const GO_BANNER_DURATION_SEC = 0.9;
 const FINAL_LAP_BANNER_SEC = 2.2;
-const PODIUM_REWARDS = [2500, 1500, 900, 400];
+const PODIUM_REWARDS = [2500, 1500, 900, 600, 500, 420, 350, 300, 250];
 const TIME_TRIAL_BASE_REWARD = 1200;
 const NEW_RECORD_BONUS = 800;
 const DRIFT_BONUS_PER_SEC = 50;
@@ -55,13 +55,14 @@ export class RaceManager {
   private bestLapTimeMs: number | null = null;
   private priorTrackBestMs: number | null = null;
   private totalDriftSeconds = 0;
-  private playerPosition = 4;
+  private playerPosition = 9;
   private lapHadCollision = false;
   private beatSavedGhostThisRun = false;
   private isNewRecordThisRun = false;
   private hasGhost = false;
   private splitDeltaSec: number | null = null;
   private result: RaceResult | null = null;
+  private finishElapsedSec = 0;
 
   private onLapCompleted: ((info: LapCompleteInfo) => void) | null = null;
   private racers = new Map<string, RacerProgressState>();
@@ -119,8 +120,9 @@ export class RaceManager {
     this.isNewRecordThisRun = false;
     this.hasGhost = hasGhost;
     this.splitDeltaSec = null;
-    this.playerPosition = this.raceMode === 'time_trial' ? 1 : 4;
+    this.playerPosition = this.raceMode === 'time_trial' ? 1 : 1 + aiRacers.length;
     this.result = null;
+    this.finishElapsedSec = 0;
 
     this.racers.clear();
     this.racers.set('player', this.createInitialRacerState('player', true, playerProgress));
@@ -179,6 +181,12 @@ export class RaceManager {
     }
     if (this.finalLapBannerTimer > 0) {
       this.finalLapBannerTimer = Math.max(0, this.finalLapBannerTimer - dt);
+    }
+
+    if (this.state === 'FINISHED') {
+      this.finishElapsedSec += dt;
+      this.lastSnapshot = this.buildSnapshot(aiRacers);
+      return this.lastSnapshot;
     }
 
     const playerRacer = this.racers.get('player');
@@ -264,7 +272,7 @@ export class RaceManager {
     if (playerRacer && playerRacer.finished && this.state === 'RACING') {
       this.state = 'FINISHED';
       const mult = this.trackConfig.payoutMultiplier;
-      const posIndex = Math.max(0, Math.min(3, this.playerPosition - 1));
+      const posIndex = Math.max(0, Math.min(PODIUM_REWARDS.length - 1, this.playerPosition - 1));
       const podiumReward =
         this.raceMode === 'time_trial'
           ? Math.round(TIME_TRIAL_BASE_REWARD * mult)
@@ -383,7 +391,7 @@ export class RaceManager {
       return b.totalProgress - a.totalProgress;
     });
 
-    let foundPos = 4;
+    let foundPos = this.standingsScratch.length;
     for (let i = 0; i < this.standingsScratch.length; i++) {
       if (this.standingsScratch[i].isPlayer) {
         foundPos = i + 1;
@@ -443,6 +451,7 @@ export class RaceManager {
       cash: this.saveManager.getCash(),
       opponents: this.minimapOpponentsScratch,
       result: this.result,
+      finishElapsedSec: this.finishElapsedSec,
     };
   }
 }

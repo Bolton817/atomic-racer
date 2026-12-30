@@ -10,6 +10,7 @@ import type {
   WheelSide,
 } from '../types/game';
 import type { InputManager } from '../game/InputManager';
+import type { WheelOverlayState, WheelViewportRect } from '../game/SteeringWheelOverlay';
 
 const MAX_WHEEL_ANGLE_DEG = 135;
 const TELEMETRY_UPDATE_INTERVAL = 1 / 15;
@@ -42,7 +43,6 @@ export class HudController {
   private totalRacersEl!: HTMLElement;
   private lapCounterEl!: HTMLElement;
   private totalLapsEl!: HTMLElement;
-  private cashEl!: HTMLElement;
   private lapTimeEl!: HTMLElement;
   private bestLapEl!: HTMLElement;
   private speedEl!: HTMLElement;
@@ -54,9 +54,18 @@ export class HudController {
 
   private countdownEl!: HTMLElement;
   private finalLapBannerEl!: HTMLElement;
+  private finishBannerEl!: HTMLElement;
+  private finishBannerTitleEl!: HTMLElement;
+  private finishBannerSubEl!: HTMLElement;
   private bottomAreaEl!: HTMLElement;
   private controlsLayerEl!: HTMLElement;
-  private wheelVisualEl: HTMLElement | null = null;
+  private wheelButtonEl: HTMLElement | null = null;
+  private wheelViewportRect: WheelViewportRect | null = null;
+  private readonly wheelOverlayState: WheelOverlayState = {
+    visible: false,
+    angleDeg: 0,
+    viewport: null,
+  };
   private pauseModalEl!: HTMLElement;
   private resultsModalEl!: HTMLElement;
   private resultsBodyEl!: HTMLElement;
@@ -84,7 +93,6 @@ export class HudController {
   private lastTotalRacers = -1;
   private lastLap = -1;
   private lastTotalLaps = -1;
-  private lastCash = -1;
   private lastBestLapMs: number | null | undefined = undefined;
   private lastCamMode = '';
   private lastSpeedLinesOpacity = '';
@@ -97,11 +105,11 @@ export class HudController {
   private lastShowDrift: boolean | null = null;
   private lastShowFinalLap: boolean | null = null;
   private lastIsFinished: boolean | null = null;
+  private lastFinishBannerShown: boolean | null = null;
   private lastSplitVisible: boolean | null = null;
   private lastSplitText = '';
   private lastSplitAhead: boolean | null = null;
   private lastLapTimeText = '';
-  private lastWheelTransform = '';
   private readonly minimapPt: [number, number] = [0, 0];
 
   constructor(
@@ -136,7 +144,6 @@ export class HudController {
     this.lastTotalRacers = -1;
     this.lastLap = -1;
     this.lastTotalLaps = -1;
-    this.lastCash = -1;
     this.lastBestLapMs = undefined;
     this.lastCamMode = '';
     this.lastSpeedLinesOpacity = '';
@@ -149,11 +156,42 @@ export class HudController {
     this.lastShowDrift = null;
     this.lastShowFinalLap = null;
     this.lastIsFinished = null;
+    this.lastFinishBannerShown = null;
     this.lastSplitVisible = null;
     this.lastSplitText = '';
     this.lastSplitAhead = null;
     this.lastLapTimeText = '';
-    this.lastWheelTransform = '';
+  }
+
+  public invalidateWheelRect(): void {
+    this.wheelViewportRect = null;
+  }
+
+  public getWheelOverlayState(): WheelOverlayState {
+    const visible =
+      !this.root.classList.contains('hidden') &&
+      !this.isPaused &&
+      !this.lastIsFinished &&
+      !this.resultsShownForFinish &&
+      this.cachedSettings.steeringMode === 'wheel' &&
+      this.wheelButtonEl !== null;
+
+    if (visible && !this.wheelViewportRect && this.wheelButtonEl) {
+      const rect = this.wheelButtonEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        this.wheelViewportRect = {
+          x: rect.left,
+          y: window.innerHeight - rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        };
+      }
+    }
+
+    this.wheelOverlayState.visible = visible && this.wheelViewportRect !== null;
+    this.wheelOverlayState.angleDeg = this.wheelAngleDeg;
+    this.wheelOverlayState.viewport = this.wheelOverlayState.visible ? this.wheelViewportRect : null;
+    return this.wheelOverlayState;
   }
 
   public setTrackData(minimapData: MinimapData, trackTitle: string): void {
@@ -169,10 +207,13 @@ export class HudController {
       this.setPaused(false);
       this.resultsModalEl.classList.add('hidden');
       this.resultsModalEl.classList.remove('flex');
+      this.finishBannerEl.classList.add('hidden');
+      this.finishBannerEl.classList.remove('flex');
       this.resultsShownForFinish = false;
       this.lastCountdownText = '';
     } else {
       this.resetDiffState();
+      this.invalidateWheelRect();
     }
   }
 
@@ -222,12 +263,6 @@ export class HudController {
       this.lastCamMode = camMode;
       this.camBtnLabelEl.textContent =
         camMode === 'chase' ? 'CHASE' : camMode === 'hood' ? 'HOOD' : 'BMPR';
-    }
-
-    const cashRounded = Math.round(race.cash);
-    if (cashRounded !== this.lastCash) {
-      this.lastCash = cashRounded;
-      this.cashEl.textContent = formatCash(cashRounded);
     }
 
     if (race.bestLapTimeMs !== this.lastBestLapMs) {
@@ -282,14 +317,59 @@ export class HudController {
       this.finalLapBannerEl.classList.toggle('hidden', !race.showFinalLapBanner);
     }
 
-    // Post-race Results modal toggle
+    // Post-race Celebration Banner (0 - 2.8s) -> Results modal (>= 2.8s)
     const isFinished = race.state === 'FINISHED' && race.result !== null;
     if (isFinished !== this.lastIsFinished) {
       this.lastIsFinished = isFinished;
       this.bottomAreaEl.classList.toggle('hidden', isFinished);
+      if (isFinished) {
+        this.releaseWheelVisual();
+      }
     }
 
-    if (isFinished && !this.resultsShownForFinish && race.result) {
+    const showFinishBanner = isFinished && race.finishElapsedSec < 2.8;
+    if (showFinishBanner !== this.lastFinishBannerShown) {
+      this.lastFinishBannerShown = showFinishBanner;
+      if (showFinishBanner && race.result) {
+        const res = race.result;
+        const posLabel = formatOrdinal(res.finalPosition);
+        let title = `${posLabel} PLACE`;
+        let subtitle = `${res.trackName} // Race Complete`;
+        let accentClass = 'text-sky-300 border-sky-400/70';
+
+        if (res.raceMode === 'time_trial') {
+          if (res.isNewRecord) {
+            title = 'NEW RECORD';
+            subtitle = res.bestLapTimeMs !== null ? `Best Lap ${formatLapTime(res.bestLapTimeMs)}` : `${res.trackName} // Time Trial`;
+            accentClass = 'text-emerald-300 border-emerald-400/80';
+          } else {
+            title = 'RUN COMPLETE';
+            subtitle = `${res.trackName} // Time Trial`;
+          }
+        } else if (res.finalPosition === 1) {
+          title = 'VICTORY // 1ST';
+          subtitle = 'Champion Finish';
+          accentClass = 'text-amber-300 border-amber-400/85';
+        } else if (res.finalPosition <= 3) {
+          title = `PODIUM // ${posLabel}`;
+          subtitle = `${res.trackName} // Great Race`;
+          accentClass = 'text-amber-200 border-amber-300/75';
+        } else {
+          title = 'RACE COMPLETE';
+          subtitle = `Finished ${posLabel} of ${race.totalRacers}`;
+        }
+
+        this.finishBannerEl.className = `hud-panel rounded-2xl border-2 px-7 py-4 flex flex-col items-center gap-1 shadow-2xl countdown-pop ${accentClass}`;
+        this.finishBannerTitleEl.textContent = title;
+        this.finishBannerSubEl.textContent = subtitle;
+      } else {
+        this.finishBannerEl.classList.add('hidden');
+        this.finishBannerEl.classList.remove('flex');
+      }
+    }
+
+    const showResultsModal = isFinished && race.finishElapsedSec >= 2.8;
+    if (showResultsModal && !this.resultsShownForFinish && race.result) {
       this.resultsShownForFinish = true;
       this.releaseWheelVisual();
       this.renderResultsModal(race.result);
@@ -371,19 +451,21 @@ export class HudController {
       }
     }
 
-    // Smooth steering wheel auto-center visual rotation (dirty-checked)
+    // Smooth 3D steering wheel rotation (touch drag or keyboard steering)
     if (!this.wheelDragging) {
-      this.wheelAngleDeg += (this.wheelTargetDeg - this.wheelAngleDeg) * (1 - Math.exp(-14 * dt));
-      if (Math.abs(this.wheelAngleDeg) < 0.2) this.wheelAngleDeg = 0;
+      const targetDeg =
+        this.cachedSettings.steeringMode === 'wheel' && Math.abs(telemetry.steerAngle) > 0.005
+          ? Math.max(
+              -MAX_WHEEL_ANGLE_DEG,
+              Math.min(MAX_WHEEL_ANGLE_DEG, (telemetry.steerAngle / 0.44) * MAX_WHEEL_ANGLE_DEG)
+            )
+          : this.wheelTargetDeg;
+      this.wheelAngleDeg += (targetDeg - this.wheelAngleDeg) * (1 - Math.exp(-14 * dt));
+      if (Math.abs(this.wheelAngleDeg) < 0.2 && Math.abs(targetDeg) < 0.2) {
+        this.wheelAngleDeg = 0;
+      }
     } else {
       this.wheelAngleDeg = this.wheelTargetDeg;
-    }
-    if (this.wheelVisualEl) {
-      const wheelTransform = `rotate(${this.wheelAngleDeg.toFixed(1)}deg)`;
-      if (wheelTransform !== this.lastWheelTransform) {
-        this.lastWheelTransform = wheelTransform;
-        this.wheelVisualEl.style.transform = wheelTransform;
-      }
     }
 
     // 12.5 Hz throttled minimap redraw
@@ -405,7 +487,7 @@ export class HudController {
     this.root.innerHTML = `
       <div id="hud-speed-lines" class="speed-lines-overlay"></div>
       <div class="relative w-full h-full flex flex-col justify-between">
-        <!-- Top Row: Minimap + Position/Lap (Left) & Cash/LapTimer/Speed/Cam/Pause (Right) -->
+        <!-- Top Row: Minimap + Position/Lap (Left) & LapTimer/Speed/Cam/Pause (Right) -->
         <div class="flex items-start justify-between gap-3">
           <div class="flex flex-col gap-1.5">
             <!-- Position & Lap strip -->
@@ -435,15 +517,6 @@ export class HudController {
           </div>
 
           <div class="flex items-start gap-2">
-            <!-- Cash Balance badge -->
-            <div class="hud-panel rounded-xl px-3 py-2 flex items-center gap-1.5 shadow-lg">
-              <svg class="w-4 h-4 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="9"/>
-                <path d="M12 7v10M15 9.5c0-1.1-1.3-2-3-2s-3 .9-3 2 1.3 1.7 3 2 3 .9 3 2-1.3 2-3 2-3-.9-3-2"/>
-              </svg>
-              <span id="hud-cash" class="text-sm font-black text-emerald-300 tabular-nums">$1,000</span>
-            </div>
-
             <!-- Lap timer block -->
             <div class="hud-panel rounded-xl px-3.5 py-2 text-right shadow-lg">
               <div class="text-[9px] font-bold tracking-[0.18em] text-slate-300 uppercase leading-none mb-0.5">Lap Time</div>
@@ -456,17 +529,17 @@ export class HudController {
             </div>
 
             <!-- Speed & gear block -->
-            <div class="hud-panel rounded-xl px-3.5 py-2 flex items-center gap-3 shadow-lg">
-              <div class="text-right min-w-[64px]">
-                <div id="hud-speed" class="text-2xl sm:text-3xl font-black italic tracking-tight text-white tabular-nums leading-none">0</div>
-                <div class="text-[9px] font-bold tracking-[0.2em] text-slate-300 uppercase mt-0.5">KM/H</div>
-                <div class="w-full h-1 rounded-full bg-slate-700/80 overflow-hidden mt-1">
+            <div class="hud-panel rounded-lg px-2.5 py-1.5 flex items-center gap-2 shadow-lg">
+              <div class="text-right min-w-[46px]">
+                <div id="hud-speed" class="text-lg sm:text-xl font-black italic tracking-tight text-white tabular-nums leading-none">0</div>
+                <div class="text-[7px] font-bold tracking-[0.2em] text-slate-300 uppercase mt-0.5">KM/H</div>
+                <div class="w-full h-1 rounded-full bg-slate-700/80 overflow-hidden mt-0.5">
                   <div id="hud-rpm-bar" class="w-full h-full rounded-full origin-left rpm-bar-normal" style="transform: scaleX(0.12);"></div>
                 </div>
               </div>
-              <div class="w-10 h-11 rounded-lg bg-slate-950/75 border border-white/15 flex flex-col items-center justify-center">
-                <span class="text-[8px] font-bold tracking-widest text-slate-400 uppercase leading-none">G</span>
-                <span id="hud-gear" class="text-xl font-black text-amber-400 tabular-nums leading-tight">1</span>
+              <div class="w-7 h-8 rounded-md bg-slate-950/75 border border-white/15 flex flex-col items-center justify-center">
+                <span class="text-[7px] font-bold tracking-widest text-slate-400 uppercase leading-none">G</span>
+                <span id="hud-gear" class="text-sm font-black text-amber-400 tabular-nums leading-none">1</span>
               </div>
             </div>
 
@@ -510,6 +583,21 @@ export class HudController {
             class="hidden px-6 py-2 rounded-xl bg-amber-500/90 border-2 border-white text-slate-950 text-xl sm:text-2xl font-black italic tracking-[0.22em] uppercase shadow-2xl"
           >
             FINAL LAP
+          </div>
+          <div
+            id="hud-finish-banner"
+            class="hidden hud-panel rounded-2xl border-2 border-amber-400/80 px-7 py-4 flex-col items-center gap-1 shadow-2xl"
+          >
+            <svg class="w-8 h-8 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/>
+              <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/>
+              <path d="M4 22h16"/>
+              <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/>
+              <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/>
+              <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>
+            </svg>
+            <div id="hud-finish-title" class="text-3xl sm:text-4xl font-black italic tracking-[0.14em] uppercase leading-none"></div>
+            <div id="hud-finish-sub" class="text-[11px] font-bold tracking-[0.22em] text-slate-200 uppercase"></div>
           </div>
           <div
             id="hud-drift-badge"
@@ -609,7 +697,6 @@ export class HudController {
     this.totalRacersEl = this.root.querySelector('#hud-total-racers') as HTMLElement;
     this.lapCounterEl = this.root.querySelector('#hud-lap-num') as HTMLElement;
     this.totalLapsEl = this.root.querySelector('#hud-total-laps') as HTMLElement;
-    this.cashEl = this.root.querySelector('#hud-cash') as HTMLElement;
     this.lapTimeEl = this.root.querySelector('#hud-lap-time') as HTMLElement;
     this.bestLapEl = this.root.querySelector('#hud-best-lap') as HTMLElement;
     this.speedEl = this.root.querySelector('#hud-speed') as HTMLElement;
@@ -620,6 +707,9 @@ export class HudController {
     this.driftBadgeEl = this.root.querySelector('#hud-drift-badge') as HTMLElement;
     this.countdownEl = this.root.querySelector('#hud-countdown') as HTMLElement;
     this.finalLapBannerEl = this.root.querySelector('#hud-final-lap') as HTMLElement;
+    this.finishBannerEl = this.root.querySelector('#hud-finish-banner') as HTMLElement;
+    this.finishBannerTitleEl = this.root.querySelector('#hud-finish-title') as HTMLElement;
+    this.finishBannerSubEl = this.root.querySelector('#hud-finish-sub') as HTMLElement;
     this.bottomAreaEl = this.root.querySelector('#hud-bottom-area') as HTMLElement;
     this.controlsLayerEl = this.root.querySelector('#hud-controls-layer') as HTMLElement;
     this.pauseModalEl = this.root.querySelector('#hud-pause-modal') as HTMLElement;
@@ -753,8 +843,8 @@ export class HudController {
 
   private renderControlLayout(settings: ControlSettings): void {
     this.releaseWheelVisual();
-    this.wheelVisualEl = null;
-    this.lastWheelTransform = '';
+    this.wheelButtonEl = null;
+    this.wheelViewportRect = null;
     this.controlsLayerEl.innerHTML = '';
 
     if (settings.steeringMode === 'wheel') {
@@ -764,7 +854,7 @@ export class HudController {
       this.controlsLayerEl.appendChild(wheelEl);
 
       const pedalGroup = this.createPedalCluster(settings.autoAccelerate, wheelOnRight ? 'left' : 'right');
-      pedalGroup.className = `absolute bottom-2 ${wheelOnRight ? 'left-1' : 'right-1'} flex items-end gap-2.5`;
+      pedalGroup.className = `absolute bottom-2 ${wheelOnRight ? 'left-1' : 'right-1'} flex items-end gap-2`;
       this.controlsLayerEl.appendChild(pedalGroup);
       return;
     }
@@ -778,17 +868,17 @@ export class HudController {
         this.controlsLayerEl.appendChild(arrowCluster);
 
         const pedalGroup = this.createPedalCluster(settings.autoAccelerate, 'right');
-        pedalGroup.className = 'absolute bottom-2 right-1 flex items-end gap-2.5';
+        pedalGroup.className = 'absolute bottom-2 right-1 flex items-end gap-2';
         this.controlsLayerEl.appendChild(pedalGroup);
       } else {
         const leftStack = document.createElement('div');
-        leftStack.className = 'absolute bottom-2 left-1 flex items-end gap-2.5';
+        leftStack.className = 'absolute bottom-2 left-1 flex items-end gap-2';
         leftStack.appendChild(this.createArrowButton('left'));
         leftStack.appendChild(this.createBrakeButton(true));
         this.controlsLayerEl.appendChild(leftStack);
 
         const rightStack = document.createElement('div');
-        rightStack.className = 'absolute bottom-2 right-1 flex items-end gap-2.5';
+        rightStack.className = 'absolute bottom-2 right-1 flex items-end gap-2';
         const rightPedals = document.createElement('div');
         rightPedals.className = 'flex items-end gap-2';
         if (!settings.autoAccelerate) {
@@ -804,12 +894,12 @@ export class HudController {
 
     // Tilt mode: clean viewport
     const leftPedals = document.createElement('div');
-    leftPedals.className = 'absolute bottom-2 left-1 flex items-end gap-2.5';
+    leftPedals.className = 'absolute bottom-2 left-1 flex items-end gap-2';
     leftPedals.appendChild(this.createBrakeButton(false));
     this.controlsLayerEl.appendChild(leftPedals);
 
     const rightPedals = document.createElement('div');
-    rightPedals.className = 'absolute bottom-2 right-1 flex items-end gap-2.5';
+    rightPedals.className = 'absolute bottom-2 right-1 flex items-end gap-2';
     if (!settings.autoAccelerate) {
       rightPedals.appendChild(this.createGasButton(false));
     }
@@ -838,25 +928,11 @@ export class HudController {
     const wrapper = document.createElement('div');
     const btn = document.createElement('div');
     btn.className =
-      'hud-interactive relative w-32 h-32 sm:w-36 sm:h-36 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing';
+      'hud-interactive relative w-32 h-32 sm:w-36 sm:h-36 rounded-full border border-white/15 bg-transparent flex items-center justify-center cursor-grab active:cursor-grabbing';
 
-    const visual = document.createElement('div');
-    visual.className = 'w-full h-full flex items-center justify-center will-change-transform';
-    visual.innerHTML = `
-      <svg class="w-full h-full drop-shadow-xl" viewBox="0 0 120 120" fill="none">
-        <circle cx="60" cy="60" r="52" fill="rgba(11,14,20,0.42)" stroke="rgba(255,255,255,0.28)" stroke-width="2" />
-        <circle cx="60" cy="60" r="44" stroke="#e2e8f0" stroke-width="10" stroke-opacity="0.88" />
-        <path d="M53 16 L67 16" stroke="#f59e0b" stroke-width="10" stroke-linecap="butt" />
-        <path d="M18 60 L44 60" stroke="#cbd5e1" stroke-width="9" stroke-linecap="round" />
-        <path d="M76 60 L102 60" stroke="#cbd5e1" stroke-width="9" stroke-linecap="round" />
-        <path d="M60 76 L60 102" stroke="#cbd5e1" stroke-width="9" stroke-linecap="round" />
-        <circle cx="60" cy="60" r="18" fill="#0f172a" stroke="#f59e0b" stroke-width="2.5" />
-        <path d="M54 64 L60 51 L66 64" stroke="#f8fafc" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-    `;
-    btn.appendChild(visual);
     wrapper.appendChild(btn);
-    this.wheelVisualEl = visual;
+    this.wheelButtonEl = btn;
+    this.wheelViewportRect = null;
 
     const getPointerAngle = (clientX: number, clientY: number): number => {
       const rect = btn.getBoundingClientRect();
@@ -938,14 +1014,14 @@ export class HudController {
     btn.type = 'button';
     btn.setAttribute('aria-label', 'Brake and drift');
     btn.className = `hud-interactive hud-control-btn is-brake ${
-      compact ? 'w-16 h-16 rounded-2xl' : 'w-18 h-24 sm:w-20 sm:h-26 rounded-2xl'
+      compact ? 'w-12 h-12 rounded-xl' : 'w-13 h-17 sm:w-14 sm:h-18 rounded-xl'
     } flex flex-col items-center justify-center text-red-100 shadow-lg`;
     btn.innerHTML = `
-      <svg class="w-6 h-6 mb-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <svg class="w-4 h-4 mb-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
         <rect x="4" y="4" width="16" height="16" rx="3"/>
         <path d="M8 10h8M8 14h8"/>
       </svg>
-      <span class="text-[10px] font-black tracking-widest uppercase">BRK</span>
+      <span class="text-[8px] font-black tracking-widest uppercase">BRK</span>
     `;
     this.bindHoldButton(btn, (pressed) => this.input.setPedalState('brake', pressed));
     return btn;
@@ -956,14 +1032,14 @@ export class HudController {
     btn.type = 'button';
     btn.setAttribute('aria-label', 'Accelerate');
     btn.className = `hud-interactive hud-control-btn is-gas ${
-      compact ? 'w-16 h-20 rounded-2xl' : 'w-18 h-26 sm:w-20 sm:h-28 rounded-2xl'
+      compact ? 'w-12 h-15 rounded-xl' : 'w-13 h-18 sm:w-14 sm:h-20 rounded-xl'
     } flex flex-col items-center justify-center text-emerald-100 shadow-lg`;
     btn.innerHTML = `
-      <svg class="w-6 h-6 mb-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+      <svg class="w-4 h-4 mb-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
         <path d="M12 19V5"/>
         <path d="M6 11l6-6 6 6"/>
       </svg>
-      <span class="text-[10px] font-black tracking-widest uppercase">GAS</span>
+      <span class="text-[8px] font-black tracking-widest uppercase">GAS</span>
     `;
     this.bindHoldButton(btn, (pressed) => this.input.setPedalState('throttle', pressed));
     return btn;
@@ -974,13 +1050,13 @@ export class HudController {
     btn.type = 'button';
     btn.setAttribute('aria-label', 'Activate nitro');
     btn.className = `hud-interactive hud-control-btn is-nitro ${
-      compact ? 'w-16 h-16 rounded-full' : 'w-20 h-20 sm:w-22 sm:h-22 rounded-full'
+      compact ? 'w-12 h-12 rounded-full' : 'w-14 h-14 sm:w-15 sm:h-15 rounded-full'
     } flex flex-col items-center justify-center text-sky-100 shadow-lg`;
     btn.innerHTML = `
-      <svg class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
         <path d="M13 2L4 14h7l-1 8 10-12h-7l0-8z"/>
       </svg>
-      <span class="text-[9px] font-black tracking-widest uppercase mt-0.5">N2O</span>
+      <span class="text-[8px] font-black tracking-widest uppercase mt-0.5">N2O</span>
     `;
     this.bindHoldButton(btn, (pressed) => this.input.setPedalState('nitro', pressed));
     return btn;
@@ -1398,7 +1474,7 @@ export class HudController {
     for (const opp of race.opponents) {
       const [ox, oy] = this.mapToMinimap(opp.x, opp.z, w, h);
       ctx.beginPath();
-      ctx.arc(ox, oy, 3.8, 0, Math.PI * 2);
+      ctx.arc(ox, oy, 3.2, 0, Math.PI * 2);
       ctx.fillStyle = opp.color;
       ctx.fill();
       ctx.lineWidth = 1.2;

@@ -1,4 +1,4 @@
-import { CAR_CATALOG, getCarById } from '../data/carCatalog';
+import { CAR_CATALOG, getCarById, INITIAL_UNLOCKED_CAR_IDS } from '../data/carCatalog';
 import { getMilestoneById, MILESTONES } from '../data/milestones';
 import { getTrackById, isValidTrackId, TRACK_CATALOG } from '../data/trackCatalog';
 import {
@@ -285,13 +285,15 @@ export class SaveManager {
 
   private createDefaultSave(): SaveData {
     const firstCarId = CAR_CATALOG[0].id;
+    const carUpgrades: Record<string, UpgradeLevels> = {};
+    for (const id of INITIAL_UNLOCKED_CAR_IDS) {
+      carUpgrades[id] = { ...DEFAULT_UPGRADE_LEVELS };
+    }
     return {
       cash: STARTING_CASH,
       selectedCarId: firstCarId,
-      ownedCarIds: [firstCarId],
-      carUpgrades: {
-        [firstCarId]: { ...DEFAULT_UPGRADE_LEVELS },
-      },
+      ownedCarIds: [...INITIAL_UNLOCKED_CAR_IDS],
+      carUpgrades,
       carPaints: {},
       carUnderglows: {},
       ownedUnderglowColors: ['none'],
@@ -313,8 +315,12 @@ export class SaveManager {
       }
       const parsed = JSON.parse(raw) as Partial<SaveData>;
       const migrated = this.sanitize(parsed);
-      // Persist immediately when migrating older Phase 2/3/4 saves
+      const missingInitialCar = INITIAL_UNLOCKED_CAR_IDS.some(
+        (id) => !Array.isArray(parsed.ownedCarIds) || !parsed.ownedCarIds.includes(id)
+      );
+      // Persist immediately when migrating older saves
       if (
+        missingInitialCar ||
         !parsed.carPaints ||
         typeof parsed.carPaints !== 'object' ||
         !Array.isArray(parsed.unlockedTrackIds) ||
@@ -341,7 +347,7 @@ export class SaveManager {
         : defaults.cash;
 
     const validIds = new Set(CAR_CATALOG.map((c) => c.id));
-    const ownedSet = new Set<string>([CAR_CATALOG[0].id]);
+    const ownedSet = new Set<string>(INITIAL_UNLOCKED_CAR_IDS);
     if (Array.isArray(candidate.ownedCarIds)) {
       for (const id of candidate.ownedCarIds) {
         if (typeof id === 'string' && validIds.has(id)) {

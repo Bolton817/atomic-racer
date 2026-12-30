@@ -1,4 +1,4 @@
-import type { RaceState, VehicleTelemetry } from '../types/game';
+import type { CelebrationTier, RaceState, VehicleTelemetry } from '../types/game';
 
 export class SoundManager {
   private ctx: AudioContext | null = null;
@@ -94,7 +94,7 @@ export class SoundManager {
     dt: number
   ): void {
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
-    if (!this.soundEnabled || paused || this.appBackgrounded || raceState === 'FINISHED') {
+    if (!this.soundEnabled || paused || this.appBackgrounded) {
       this.silenceContinuous();
       return;
     }
@@ -103,18 +103,37 @@ export class SoundManager {
     const rpm = Math.max(0.1, Math.min(1.0, telemetry.rpmNormalized));
     const speedRatio = Math.max(0, Math.min(1.3, telemetry.speedKmh / 240));
     const isCountdown = raceState === 'COUNTDOWN';
+    const isFinished = raceState === 'FINISHED';
 
-    // Dual-oscillator engine synth
+    // Dual-oscillator engine synth (soft celebratory cruise purr during finish roll)
     const baseFreq = isCountdown
       ? 68 + (throttleActive ? 28 : 0)
-      : 54 + telemetry.gear * 14 + rpm * 128;
+      : isFinished
+        ? 56 + speedRatio * 125
+        : 54 + telemetry.gear * 14 + rpm * 128;
 
     this.engineOscA?.frequency.setTargetAtTime(baseFreq, now, 0.035);
     this.engineOscB?.frequency.setTargetAtTime(baseFreq * 1.995, now, 0.035);
-    this.engineFilter?.frequency.setTargetAtTime(260 + rpm * 1400 + speedRatio * 500, now, 0.045);
+    this.engineFilter?.frequency.setTargetAtTime(
+      isFinished ? 280 + speedRatio * 550 : 260 + rpm * 1400 + speedRatio * 500,
+      now,
+      0.045
+    );
 
-    const engVol = isCountdown ? 0.055 : 0.075 + rpm * 0.085 + (throttleActive ? 0.025 : 0);
+    const engVol = isCountdown
+      ? 0.055
+      : isFinished
+        ? 0.032 + speedRatio * 0.035
+        : 0.075 + rpm * 0.085 + (throttleActive ? 0.025 : 0);
     this.engineGain?.gain.setTargetAtTime(engVol, now, 0.05);
+
+    if (isFinished) {
+      this.turboGain?.gain.setTargetAtTime(0, now, 0.05);
+      this.driftGain?.gain.setTargetAtTime(0, now, 0.05);
+      this.nitroNoiseGain?.gain.setTargetAtTime(0, now, 0.05);
+      this.nitroSubGain?.gain.setTargetAtTime(0, now, 0.05);
+      return;
+    }
 
     // Subtle turbo spool whine & blow-off hiss on gear shift or throttle lift-off
     const turboStrength = 0.3 + Math.max(0, Math.min(5, turboLevel)) * 0.14;
@@ -234,6 +253,128 @@ export class SoundManager {
       osc.start(start);
       osc.stop(start + 0.26);
     });
+  }
+
+  public playFinishFanfare(tier: CelebrationTier): void {
+    if (!this.canPlayOneShot()) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+
+    const scheduleBrassNote = (freq: number, startOffset: number, dur: number, vol: number) => {
+      const start = now + startOffset;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1850, start);
+      filter.frequency.exponentialRampToValueAtTime(720, start + dur);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(vol, start + 0.022);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+
+      const oscA = ctx.createOscillator();
+      oscA.type = 'triangle';
+      oscA.frequency.setValueAtTime(freq, start);
+
+      const oscB = ctx.createOscillator();
+      oscB.type = 'sawtooth';
+      oscB.frequency.setValueAtTime(freq * 1.003, start);
+
+      const subGainB = ctx.createGain();
+      subGainB.gain.value = 0.28;
+
+      oscA.connect(filter);
+      oscB.connect(subGainB);
+      subGainB.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain!);
+
+      oscA.start(start);
+      oscB.start(start);
+      oscA.stop(start + dur + 0.03);
+      oscB.stop(start + dur + 0.03);
+    };
+
+    const scheduleCrowdSwell = (dur: number, peakVol: number) => {
+      if (!this.noiseBuffer) return;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(920, now);
+      filter.frequency.linearRampToValueAtTime(1320, now + dur * 0.4);
+      filter.frequency.linearRampToValueAtTime(780, now + dur);
+      filter.Q.value = 0.9;
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(peakVol, now + 0.35);
+      g.gain.setValueAtTime(peakVol * 0.9, now + dur * 0.55);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(this.masterGain!);
+      src.start(now);
+      src.stop(now + dur + 0.05);
+    };
+
+    const scheduleFireworkPop = (delaySec: number, vol: number) => {
+      if (!this.noiseBuffer) return;
+      const start = now + delaySec;
+
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1900, start);
+      filter.frequency.exponentialRampToValueAtTime(420, start + 0.28);
+      filter.Q.value = 1.2;
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(vol, start + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.32);
+
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(this.masterGain!);
+      src.start(start);
+      src.stop(start + 0.34);
+    };
+
+    if (tier === 'gold') {
+      // Triumphant victory arpeggio: C5 -> E5 -> G5 -> C6
+      scheduleBrassNote(523.25, 0.0, 0.22, 0.14);
+      scheduleBrassNote(659.25, 0.11, 0.22, 0.15);
+      scheduleBrassNote(783.99, 0.22, 0.24, 0.16);
+      scheduleBrassNote(1046.5, 0.34, 0.58, 0.18);
+
+      // Shimmering victory chord resolution
+      [261.63, 392.0, 523.25, 659.25, 783.99, 1174.66].forEach((freq) => {
+        scheduleBrassNote(freq, 0.52, 1.85, 0.068);
+      });
+
+      scheduleCrowdSwell(2.65, 0.12);
+      scheduleFireworkPop(0.15, 0.14);
+      scheduleFireworkPop(0.55, 0.16);
+      scheduleFireworkPop(0.95, 0.15);
+    } else if (tier === 'podium') {
+      // Uplifting podium fanfare: G4 -> B4 -> D5 -> G5
+      scheduleBrassNote(392.0, 0.0, 0.22, 0.13);
+      scheduleBrassNote(493.88, 0.12, 0.22, 0.13);
+      scheduleBrassNote(587.33, 0.24, 0.26, 0.14);
+      scheduleBrassNote(783.99, 0.36, 1.15, 0.15);
+
+      scheduleCrowdSwell(1.85, 0.085);
+      scheduleFireworkPop(0.28, 0.12);
+    } else {
+      // Crisp checkered flag finish chime: E5 -> A5
+      scheduleBrassNote(659.25, 0.0, 0.28, 0.12);
+      scheduleBrassNote(880.0, 0.14, 0.55, 0.13);
+    }
   }
 
   public dispose(): void {

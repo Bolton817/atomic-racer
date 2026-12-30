@@ -16,6 +16,7 @@ export class VehiclePhysics {
   private driftAngle = 0;
   private currentSteerAngle = 0;
   private nitroRemaining: number;
+  private nitroDepletedLock = false;
   private lastSampleIndex = 0;
   private prevTrackProgress = 0;
   private trackProgress = 0;
@@ -55,6 +56,7 @@ export class VehiclePhysics {
     this.driftAngle = 0;
     this.currentSteerAngle = 0;
     this.nitroRemaining = this.specs.nitroCapacity;
+    this.nitroDepletedLock = false;
     const closest = this.track.getClosestTrackPoint(this.position);
     this.lastSampleIndex = closest.sampleIndex;
     this.prevTrackProgress = closest.t;
@@ -135,11 +137,18 @@ export class VehiclePhysics {
     const baseMaxMs = this.specs.maxSpeed * KMH_TO_MS;
     const speedKmh = this.speedMs * MS_TO_KMH;
 
-    // Nitro consumption & speed/acceleration multiplier
-    const wantsNitro = input.nitro && this.nitroRemaining > 0.04 && input.throttle > 0.05;
+    // Nitro consumption & anti-stutter lock when drained
+    if (!input.nitro || this.nitroRemaining >= this.specs.nitroCapacity * 0.15) {
+      this.nitroDepletedLock = false;
+    }
+    const wantsNitro =
+      input.nitro && !this.nitroDepletedLock && this.nitroRemaining > 0.04 && input.throttle > 0.05;
     this.isNitroActive = wantsNitro;
     if (this.isNitroActive) {
       this.nitroRemaining = Math.max(0, this.nitroRemaining - dt);
+      if (this.nitroRemaining <= 0.01) {
+        this.nitroDepletedLock = true;
+      }
     }
 
     const activeMaxMs = this.isNitroActive ? baseMaxMs * this.specs.nitroBoost : baseMaxMs;
@@ -193,10 +202,16 @@ export class VehiclePhysics {
       1 - Math.exp(-driftLerp * dt)
     );
 
-    // Drift gently recharges nitro bar
-    if (this.isDrifting) {
-      const driftChargeRate = 0.42 * (0.4 + 0.6 * steeringMag);
-      this.nitroRemaining = Math.min(this.specs.nitroCapacity, this.nitroRemaining + driftChargeRate * dt);
+    // Passive nitro recharge when not boosting, accelerated while drifting
+    if (!this.isNitroActive && this.nitroRemaining < this.specs.nitroCapacity) {
+      const passiveRate = this.specs.nitroCapacity * 0.045;
+      const driftBonusRate = this.isDrifting
+        ? this.specs.nitroCapacity * 0.115 * (0.45 + 0.55 * steeringMag)
+        : 0;
+      this.nitroRemaining = Math.min(
+        this.specs.nitroCapacity,
+        this.nitroRemaining + (passiveRate + driftBonusRate) * dt
+      );
     }
 
     // Visual front wheel steer angle (counter-steers slightly in deep drift)

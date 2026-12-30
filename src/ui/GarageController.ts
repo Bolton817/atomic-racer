@@ -43,6 +43,7 @@ export class GarageController {
 
   private view: ShowroomView = 'home';
   private customizeDrawer: CustomizeDrawer = null;
+  private specsCollapsed = false;
   private tierFilter: TierFilter = 'all';
   private raceMode: RaceMode = 'race';
   private previewCarId: string;
@@ -71,12 +72,20 @@ export class GarageController {
   private garageFiltersEl!: HTMLElement;
   private garageCounterEl!: HTMLElement;
   private garageCashEl!: HTMLElement;
+  private garageTopCustomizeEl!: HTMLElement;
+  private garageTopUpgradesBtn!: HTMLButtonElement;
+  private garageTopPaintBtn!: HTMLButtonElement;
   private carouselPrevBtn!: HTMLButtonElement;
   private carouselNextBtn!: HTMLButtonElement;
   private carouselDotsEl!: HTMLElement;
   private garageDrawerEl!: HTMLElement;
   private garageDrawerBodyEl!: HTMLElement;
+  private garageSpecsWrapEl!: HTMLElement;
+  private specsCollapseBtn!: HTMLButtonElement;
+  private specsExpandBtn!: HTMLButtonElement;
+  private specsExpandLabelEl!: HTMLElement;
   private garageSpecsDockEl!: HTMLElement;
+  private garageCornerActionEl!: HTMLElement;
 
   // Modals
   private circuitsModalEl!: HTMLElement;
@@ -144,6 +153,7 @@ export class GarageController {
     } else {
       this.view = 'home';
       this.customizeDrawer = null;
+      this.specsCollapsed = false;
       this.previewCarId = this.saveManager.getSelectedCarId();
       this.scene.setFraming('home', true);
       this.syncTurntable();
@@ -316,16 +326,41 @@ export class GarageController {
               <div id="garage-counter" class="hidden sm:flex hud-panel rounded-xl px-2.5 py-2 text-[10px] font-black tracking-[0.16em] text-slate-200 tabular-nums uppercase shadow-lg">1 / 14</div>
             </div>
 
-            <div class="hud-panel rounded-xl px-2.5 sm:px-3 py-2 flex items-center gap-1.5 shadow-lg shrink-0">
-              <svg class="w-3.5 h-3.5 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="9"/>
-                <path d="M12 7v10M15 9.5c0-1.1-1.3-2-3-2s-3 .9-3 2 1.3 1.7 3 2 3 .9 3 2-1.3 2-3 2-3-.9-3-2"/>
-              </svg>
-              <span id="garage-cash" class="text-xs sm:text-sm font-black text-emerald-300 tabular-nums">$1,000</span>
+            <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div id="garage-top-customize" class="hud-interactive flex items-center gap-1.5">
+                <button
+                  id="garage-top-upgrades-btn"
+                  type="button"
+                  class="hud-panel px-2.5 sm:px-3 py-2 rounded-xl border text-[10px] font-black tracking-[0.12em] uppercase transition active:scale-95 flex items-center gap-1.5 shadow-lg"
+                >
+                  <svg class="w-3.5 h-3.5 text-sky-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+                  </svg>
+                  <span class="hidden sm:inline">Upgrades</span>
+                </button>
+                <button
+                  id="garage-top-paint-btn"
+                  type="button"
+                  class="hud-panel px-2.5 sm:px-3 py-2 rounded-xl border text-[10px] font-black tracking-[0.12em] uppercase transition active:scale-95 flex items-center gap-1.5 shadow-lg"
+                >
+                  <svg class="w-3.5 h-3.5 text-amber-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>
+                  </svg>
+                  <span class="hidden sm:inline">Paint</span>
+                </button>
+              </div>
+
+              <div class="hud-panel rounded-xl px-2.5 sm:px-3 py-2 flex items-center gap-1.5 shadow-lg shrink-0">
+                <svg class="w-3.5 h-3.5 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="9"/>
+                  <path d="M12 7v10M15 9.5c0-1.1-1.3-2-3-2s-3 .9-3 2 1.3 1.7 3 2 3 .9 3 2-1.3 2-3 2-3-.9-3-2"/>
+                </svg>
+                <span id="garage-cash" class="text-xs sm:text-sm font-black text-emerald-300 tabular-nums">$1,000</span>
+              </div>
             </div>
           </div>
 
-          <!-- Center Stage: Carousel Arrows + Optional Customize Drawer -->
+          <!-- Center Stage: Carousel Arrows -->
           <div class="relative flex-1 min-h-0 flex items-stretch justify-end">
             <button
               id="carousel-prev-btn"
@@ -348,20 +383,51 @@ export class GarageController {
                 <path d="M9 18l6-6-6-6"/>
               </svg>
             </button>
-
-            <div
-              id="garage-drawer"
-              class="hidden hud-interactive hud-panel rounded-2xl w-[min(340px,44vw)] max-h-full flex-col overflow-hidden shadow-2xl z-20"
-            >
-              <div id="garage-drawer-body" class="flex-1 min-h-0 flex flex-col"></div>
-            </div>
           </div>
 
-          <!-- Bottom: Carousel Dots + Full-Width Specs Dock -->
-          <div class="flex flex-col items-center gap-1.5">
+          <!-- Slide-In Right Customize Sidebar (Upgrades / Paint) -->
+          <div
+            id="garage-drawer"
+            class="absolute top-14 right-0 bottom-0 z-20 flex flex-col w-[min(340px,44vw)] hud-panel rounded-2xl overflow-hidden shadow-2xl transition-all duration-300 ease-out translate-x-[calc(100%+32px)] opacity-0 pointer-events-none"
+          >
+            <div id="garage-drawer-body" class="flex-1 min-h-0 flex flex-col"></div>
+          </div>
+
+          <!-- Bottom: Collapsible Carousel Dots + Specs Dock -->
+          <div
+            id="garage-specs-wrap"
+            class="flex flex-col items-center gap-1 pl-36 sm:pl-44 lg:px-44 transition-all duration-300 ease-out translate-y-0 opacity-100"
+          >
             <div id="carousel-dots" class="hud-interactive flex items-center justify-center gap-1.5 px-2 py-0.5"></div>
+            <button
+              id="specs-collapse-btn"
+              type="button"
+              aria-label="Hide car specs"
+              class="hud-interactive hud-panel px-5 py-1 rounded-full border-white/20 hover:border-amber-400/80 text-slate-200 hover:text-amber-300 active:scale-95 transition flex items-center gap-1.5 shadow-lg"
+            >
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 9l6 6 6-6"/>
+              </svg>
+              <span class="text-[9px] font-black tracking-[0.18em] uppercase">Hide Specs</span>
+            </button>
             <div id="garage-specs-dock" class="hud-interactive hud-panel w-full max-w-2xl rounded-2xl px-3 py-2.5 sm:px-4 sm:py-3 shadow-2xl"></div>
           </div>
+
+          <!-- Persistent Bottom-Left Corner Action (Buy / Select / Equipped) -->
+          <div id="garage-corner-action" class="hud-interactive absolute bottom-0 left-0 z-20"></div>
+
+          <!-- Floating Restore Tab (visible when specs are collapsed) -->
+          <button
+            id="specs-expand-btn"
+            type="button"
+            aria-label="Show car specs"
+            class="hud-panel absolute bottom-0 left-1/2 -translate-x-1/2 z-20 px-5 py-2 rounded-full border-white/20 hover:border-amber-400/80 text-white hover:text-amber-300 active:scale-95 transition-all duration-300 ease-out flex items-center gap-2 shadow-2xl translate-y-8 opacity-0 pointer-events-none"
+          >
+            <svg class="w-4 h-4 text-amber-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 15l-6-6-6 6"/>
+            </svg>
+            <span id="specs-expand-label" class="text-[10px] font-black tracking-[0.14em] uppercase whitespace-nowrap">Show Specs</span>
+          </button>
         </div>
       </div>
 
@@ -522,12 +588,20 @@ export class GarageController {
     this.garageFiltersEl = this.root.querySelector('#garage-filters') as HTMLElement;
     this.garageCounterEl = this.root.querySelector('#garage-counter') as HTMLElement;
     this.garageCashEl = this.root.querySelector('#garage-cash') as HTMLElement;
+    this.garageTopCustomizeEl = this.root.querySelector('#garage-top-customize') as HTMLElement;
+    this.garageTopUpgradesBtn = this.root.querySelector('#garage-top-upgrades-btn') as HTMLButtonElement;
+    this.garageTopPaintBtn = this.root.querySelector('#garage-top-paint-btn') as HTMLButtonElement;
     this.carouselPrevBtn = this.root.querySelector('#carousel-prev-btn') as HTMLButtonElement;
     this.carouselNextBtn = this.root.querySelector('#carousel-next-btn') as HTMLButtonElement;
     this.carouselDotsEl = this.root.querySelector('#carousel-dots') as HTMLElement;
     this.garageDrawerEl = this.root.querySelector('#garage-drawer') as HTMLElement;
     this.garageDrawerBodyEl = this.root.querySelector('#garage-drawer-body') as HTMLElement;
+    this.garageSpecsWrapEl = this.root.querySelector('#garage-specs-wrap') as HTMLElement;
+    this.specsCollapseBtn = this.root.querySelector('#specs-collapse-btn') as HTMLButtonElement;
+    this.specsExpandBtn = this.root.querySelector('#specs-expand-btn') as HTMLButtonElement;
+    this.specsExpandLabelEl = this.root.querySelector('#specs-expand-label') as HTMLElement;
     this.garageSpecsDockEl = this.root.querySelector('#garage-specs-dock') as HTMLElement;
+    this.garageCornerActionEl = this.root.querySelector('#garage-corner-action') as HTMLElement;
 
     this.circuitsModalEl = this.root.querySelector('#garage-circuits-modal') as HTMLElement;
     this.circuitsBodyEl = this.root.querySelector('#garage-circuits-body') as HTMLElement;
@@ -572,6 +646,28 @@ export class GarageController {
     this.carouselPrevBtn.addEventListener('click', () => this.stepCarousel(-1));
     this.carouselNextBtn.addEventListener('click', () => this.stepCarousel(1));
 
+    this.garageTopUpgradesBtn.addEventListener('click', () => {
+      this.toggleDrawer('upgrades');
+    });
+
+    this.garageTopPaintBtn.addEventListener('click', () => {
+      this.toggleDrawer('paint');
+    });
+
+    this.specsCollapseBtn.addEventListener('click', () => {
+      this.specsCollapsed = true;
+      this.customizeDrawer = null;
+      this.syncGarageFraming();
+      this.render();
+    });
+
+    this.specsExpandBtn.addEventListener('click', () => {
+      this.specsCollapsed = false;
+      this.customizeDrawer = null;
+      this.syncGarageFraming();
+      this.render();
+    });
+
     // Modal close listeners
     this.root.querySelector('#circuits-close-btn')?.addEventListener('click', () => {
       this.closeModal(this.circuitsModalEl);
@@ -595,11 +691,23 @@ export class GarageController {
     });
   }
 
+  private syncGarageFraming(): void {
+    if (this.view === 'home') {
+      this.scene.setFraming('home');
+      return;
+    }
+    if (this.customizeDrawer !== null) {
+      this.scene.setFraming('customize');
+      return;
+    }
+    this.scene.setFraming(this.specsCollapsed ? 'home' : 'garage');
+  }
+
   private openHomeView(): void {
     this.view = 'home';
     this.customizeDrawer = null;
     this.previewCarId = this.saveManager.getSelectedCarId();
-    this.scene.setFraming('home');
+    this.syncGarageFraming();
     this.syncTurntable();
     this.render();
   }
@@ -607,9 +715,10 @@ export class GarageController {
   private openGarageView(): void {
     this.view = 'garage';
     this.customizeDrawer = null;
+    this.specsCollapsed = false;
     this.previewCarId = this.saveManager.getSelectedCarId();
     this.ensurePreviewInFilter();
-    this.scene.setFraming('garage');
+    this.syncGarageFraming();
     this.syncTurntable();
     this.render();
   }
@@ -680,7 +789,7 @@ export class GarageController {
     this.previewCarId = carId;
     if (!this.saveManager.isCarOwned(carId) && this.customizeDrawer !== null) {
       this.customizeDrawer = null;
-      this.scene.setFraming('garage');
+      this.syncGarageFraming();
     }
     if (nudgeDir !== null) {
       this.scene.nudgeCarousel(nudgeDir);
@@ -692,7 +801,11 @@ export class GarageController {
   private toggleDrawer(target: 'upgrades' | 'paint'): void {
     if (!this.saveManager.isCarOwned(this.previewCarId)) return;
     this.customizeDrawer = this.customizeDrawer === target ? null : target;
-    this.scene.setFraming(this.customizeDrawer !== null ? 'customize' : 'garage');
+    if (this.customizeDrawer !== null) {
+      // Mutual exclusion: drop the bottom specs card when the right sidebar slides in
+      this.specsCollapsed = true;
+    }
+    this.syncGarageFraming();
     this.render();
   }
 
@@ -711,7 +824,7 @@ export class GarageController {
       if (this.view === 'garage') {
         if (this.customizeDrawer !== null) {
           this.customizeDrawer = null;
-          this.scene.setFraming('garage');
+          this.syncGarageFraming();
           this.render();
         } else {
           this.openHomeView();
@@ -784,15 +897,58 @@ export class GarageController {
     this.garageCashEl.textContent = formatCash(save.cash);
     this.garageCounterEl.textContent = `${currentIdx + 1} / ${filteredCars.length}`;
 
+    // Top-right Upgrades / Paint buttons (owned cars only)
+    this.garageTopCustomizeEl.classList.toggle('hidden', !isOwned);
+    this.garageTopCustomizeEl.classList.toggle('flex', isOwned);
+    const upgradesActive = showDrawer && this.customizeDrawer === 'upgrades';
+    const paintActive = showDrawer && this.customizeDrawer === 'paint';
+    this.garageTopUpgradesBtn.className = `hud-panel px-2.5 sm:px-3 py-2 rounded-xl border text-[10px] font-black tracking-[0.12em] uppercase transition active:scale-95 flex items-center gap-1.5 shadow-lg ${
+      upgradesActive
+        ? 'bg-sky-500/30 border-sky-400 text-white'
+        : 'border-white/15 text-slate-200 hover:border-sky-400/70'
+    }`;
+    this.garageTopPaintBtn.className = `hud-panel px-2.5 sm:px-3 py-2 rounded-xl border text-[10px] font-black tracking-[0.12em] uppercase transition active:scale-95 flex items-center gap-1.5 shadow-lg ${
+      paintActive
+        ? 'bg-amber-500/30 border-amber-400 text-white'
+        : 'border-white/15 text-slate-200 hover:border-amber-400/70'
+    }`;
+
     this.carouselPrevBtn.classList.toggle('hidden', filteredCars.length <= 1);
     this.carouselNextBtn.classList.toggle('hidden', filteredCars.length <= 1 || showDrawer);
 
-    this.garageDrawerEl.classList.toggle('hidden', !showDrawer);
-    this.garageDrawerEl.classList.toggle('flex', showDrawer);
+    // Smooth slide-in/out right sidebar
+    this.garageDrawerEl.classList.toggle('translate-x-0', showDrawer);
+    this.garageDrawerEl.classList.toggle('opacity-100', showDrawer);
+    this.garageDrawerEl.classList.toggle('hud-interactive', showDrawer);
+    this.garageDrawerEl.classList.toggle('translate-x-[calc(100%+32px)]', !showDrawer);
+    this.garageDrawerEl.classList.toggle('opacity-0', !showDrawer);
+    this.garageDrawerEl.classList.toggle('pointer-events-none', !showDrawer);
+
+    // Smoothly slide specs dock down & off-screen when collapsed
+    this.garageSpecsWrapEl.classList.toggle('translate-y-0', !this.specsCollapsed);
+    this.garageSpecsWrapEl.classList.toggle('opacity-100', !this.specsCollapsed);
+    this.garageSpecsWrapEl.classList.toggle('translate-y-[calc(100%+36px)]', this.specsCollapsed);
+    this.garageSpecsWrapEl.classList.toggle('opacity-0', this.specsCollapsed);
+
+    this.carouselDotsEl.classList.toggle('hud-interactive', !this.specsCollapsed);
+    this.carouselDotsEl.classList.toggle('pointer-events-none', this.specsCollapsed);
+    this.specsCollapseBtn.classList.toggle('hud-interactive', !this.specsCollapsed);
+    this.specsCollapseBtn.classList.toggle('pointer-events-none', this.specsCollapsed);
+    this.garageSpecsDockEl.classList.toggle('hud-interactive', !this.specsCollapsed);
+    this.garageSpecsDockEl.classList.toggle('pointer-events-none', this.specsCollapsed);
+
+    this.specsExpandLabelEl.textContent = `${previewCar.name} — Specs`;
+    this.specsExpandBtn.classList.toggle('translate-y-8', !this.specsCollapsed);
+    this.specsExpandBtn.classList.toggle('opacity-0', !this.specsCollapsed);
+    this.specsExpandBtn.classList.toggle('pointer-events-none', !this.specsCollapsed);
+    this.specsExpandBtn.classList.toggle('translate-y-0', this.specsCollapsed);
+    this.specsExpandBtn.classList.toggle('opacity-100', this.specsCollapsed);
+    this.specsExpandBtn.classList.toggle('hud-interactive', this.specsCollapsed);
 
     this.renderTierFilters();
     this.renderCarouselDots(filteredCars, previewCar.id);
-    this.renderSpecsDock(previewCar, isOwned, isEquipped, save.cash);
+    this.renderCornerAction(previewCar, isOwned, isEquipped, save.cash);
+    this.renderSpecsDock(previewCar, isOwned, isEquipped);
 
     if (showDrawer && this.customizeDrawer) {
       this.renderCustomizeDrawer(previewCar, this.customizeDrawer, save.cash);
@@ -838,7 +994,7 @@ export class GarageController {
         if (this.previewCarId !== prevId) {
           if (!this.saveManager.isCarOwned(this.previewCarId) && this.customizeDrawer !== null) {
             this.customizeDrawer = null;
-            this.scene.setFraming('garage');
+            this.syncGarageFraming();
           }
           this.syncTurntable();
         }
@@ -882,11 +1038,69 @@ export class GarageController {
     });
   }
 
-  private renderSpecsDock(
+  private renderCornerAction(
     car: CarDefinition,
     isOwned: boolean,
     isEquipped: boolean,
     cash: number
+  ): void {
+    if (isEquipped) {
+      this.garageCornerActionEl.innerHTML = `
+        <div class="px-4 sm:px-5 py-2.5 sm:py-3 rounded-2xl bg-emerald-500/20 border border-emerald-400/70 backdrop-blur-md text-emerald-300 text-xs sm:text-sm font-black italic tracking-[0.14em] uppercase flex items-center gap-2 shadow-2xl">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"/>
+          </svg>
+          <span>Equipped</span>
+        </div>
+      `;
+      return;
+    }
+
+    if (isOwned) {
+      this.garageCornerActionEl.innerHTML = `
+        <button
+          id="corner-action-btn"
+          type="button"
+          class="px-5 sm:px-6 py-2.5 sm:py-3 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs sm:text-sm font-black italic tracking-[0.14em] uppercase active:scale-95 transition shadow-[0_0_24px_rgba(14,165,233,0.45)] border border-sky-200/70"
+        >
+          Select
+        </button>
+      `;
+    } else {
+      this.garageCornerActionEl.innerHTML = `
+        <button
+          id="corner-action-btn"
+          type="button"
+          class="px-4 sm:px-5 py-2.5 sm:py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-black italic tracking-[0.12em] uppercase active:scale-95 transition shadow-[0_0_26px_rgba(245,158,11,0.45)] border border-amber-200/70 tabular-nums"
+        >
+          BUY — ${formatCash(car.price)}
+        </button>
+      `;
+    }
+
+    this.garageCornerActionEl.querySelector('#corner-action-btn')?.addEventListener('click', () => {
+      if (isOwned) {
+        this.saveManager.selectCar(car.id);
+        this.syncTurntable();
+        return;
+      }
+      if (cash < car.price) {
+        this.showInsufficientFundsCard(car, cash);
+        return;
+      }
+      const res = this.saveManager.purchaseCar(car.id);
+      if (res.ok) {
+        this.sound.playPurchaseChime();
+        this.haptics.impactLight();
+        this.syncTurntable();
+      }
+    });
+  }
+
+  private renderSpecsDock(
+    car: CarDefinition,
+    isOwned: boolean,
+    isEquipped: boolean
   ): void {
     const upgrades = this.saveManager.getUpgradesForCar(car.id);
     const currentSpecs = isOwned ? getEffectiveSpecs(car, upgrades) : car.specs;
@@ -901,58 +1115,6 @@ export class GarageController {
       : isOwned
         ? `<span class="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-[8px] sm:text-[9px] font-black tracking-widest text-sky-300 uppercase">Owned</span>`
         : `<span class="px-1.5 py-0.5 rounded bg-slate-800/80 border border-white/15 text-[8px] sm:text-[9px] font-black tracking-widest text-amber-300 uppercase tabular-nums">${formatCash(car.price)}</span>`;
-
-    let actionsHtml = '';
-    if (isOwned) {
-      const upgradesActive = this.customizeDrawer === 'upgrades';
-      const paintActive = this.customizeDrawer === 'paint';
-
-      actionsHtml = `
-        <button
-          id="dock-upgrades-btn"
-          type="button"
-          class="px-2.5 sm:px-3 py-1.5 rounded-lg border text-[9px] sm:text-[10px] font-black tracking-wider uppercase transition ${
-            upgradesActive
-              ? 'bg-sky-500/30 border-sky-400 text-white'
-              : 'bg-slate-900/70 border-white/15 text-slate-200 hover:border-sky-400/60'
-          }"
-        >
-          Upgrades
-        </button>
-        <button
-          id="dock-paint-btn"
-          type="button"
-          class="px-2.5 sm:px-3 py-1.5 rounded-lg border text-[9px] sm:text-[10px] font-black tracking-wider uppercase transition ${
-            paintActive
-              ? 'bg-sky-500/30 border-sky-400 text-white'
-              : 'bg-slate-900/70 border-white/15 text-slate-200 hover:border-sky-400/60'
-          }"
-        >
-          Paint
-        </button>
-        ${
-          isEquipped
-            ? `<span class="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/60 text-emerald-300 text-[9px] sm:text-[10px] font-black tracking-[0.14em] uppercase">Equipped</span>`
-            : `<button
-                id="dock-action-btn"
-                type="button"
-                class="px-3.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-[9px] sm:text-[10px] font-black tracking-[0.14em] uppercase active:scale-95 transition"
-              >
-                Select
-              </button>`
-        }
-      `;
-    } else {
-      actionsHtml = `
-        <button
-          id="dock-action-btn"
-          type="button"
-          class="px-4 py-1.5 rounded-lg text-[10px] sm:text-[11px] font-black tracking-[0.12em] uppercase transition tabular-nums bg-amber-500 hover:bg-amber-400 text-slate-950 active:scale-95"
-        >
-          BUY — ${formatCash(car.price)}
-        </button>
-      `;
-    }
 
     const rows: Array<{ label: string; value: number; next: number; display: string }> = [
       { label: 'TOP SPEED', value: currentBars.topSpeed, next: nextBars.topSpeed, display: `${Math.round(currentSpecs.maxSpeed)} KM/H` },
@@ -969,7 +1131,6 @@ export class GarageController {
           <h2 class="text-sm sm:text-lg font-black italic tracking-tight text-white truncate">${car.name}</h2>
           ${statusBadge}
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">${actionsHtml}</div>
       </div>
 
       <div class="space-y-1.5">
@@ -993,30 +1154,6 @@ export class GarageController {
           .join('')}
       </div>
     `;
-
-    this.garageSpecsDockEl.querySelector('#dock-upgrades-btn')?.addEventListener('click', () => {
-      this.toggleDrawer('upgrades');
-    });
-    this.garageSpecsDockEl.querySelector('#dock-paint-btn')?.addEventListener('click', () => {
-      this.toggleDrawer('paint');
-    });
-    this.garageSpecsDockEl.querySelector('#dock-action-btn')?.addEventListener('click', () => {
-      if (isOwned) {
-        this.saveManager.selectCar(car.id);
-        this.syncTurntable();
-        return;
-      }
-      if (cash < car.price) {
-        this.showInsufficientFundsCard(car, cash);
-        return;
-      }
-      const res = this.saveManager.purchaseCar(car.id);
-      if (res.ok) {
-        this.sound.playPurchaseChime();
-        this.haptics.impactLight();
-        this.syncTurntable();
-      }
-    });
   }
 
   private renderCustomizeDrawer(
@@ -1240,7 +1377,7 @@ export class GarageController {
 
     this.garageDrawerBodyEl.querySelector('#drawer-close-btn')?.addEventListener('click', () => {
       this.customizeDrawer = null;
-      this.scene.setFraming('garage');
+      this.syncGarageFraming();
       this.render();
     });
   }

@@ -10,6 +10,7 @@ import type {
 import {
   BUILDING_MODELS,
   createInstancedPropGroup,
+  getPropFootprintRadius,
   type InstancedPropOptions,
   PROP_MODELS,
   type PropPlacement,
@@ -88,6 +89,9 @@ export class TrackBuilder {
     this.buildStartFinishGantry(anisotropy);
     this.buildViaductPillars();
     this.buildStreetlightFallback();
+    if (this.config.id === 'monaco') {
+      this.buildMonacoTunnel();
+    }
     this.buildCityLandmark(anisotropy);
 
     // Async non-blocking GLB instanced trackside props, trees & skyline buildings
@@ -132,9 +136,10 @@ export class TrackBuilder {
   }
 
   public getGridPose(slotIndex: number): StartPose {
-    const clampedSlot = Math.max(0, Math.min(3, Math.floor(slotIndex)));
-    const distanceBehind = 8 + clampedSlot * 6;
-    const lateralOffset = clampedSlot % 2 === 0 ? -2.8 : 2.8;
+    const clampedSlot = Math.max(0, Math.floor(slotIndex));
+    const distanceBehind = 8 + clampedSlot * 5.2;
+    const laneMag = Math.min(2.8, Math.max(2.0, this.drivableHalfWidth - 2.4));
+    const lateralOffset = clampedSlot % 2 === 0 ? -laneMag : laneMag;
 
     const t = (((1 - distanceBehind / this.totalLength) % 1) + 1) % 1;
     const sample = this.getSampleAtProgress(t);
@@ -334,11 +339,13 @@ export class TrackBuilder {
     ctx.fillStyle = theme.asphaltBase;
     ctx.fillRect(0, 0, 512, 512);
 
+    const isCityStreet = theme.roadStyle === 'city_street';
+    const isF1Street = theme.roadStyle === 'f1_street';
     const wearCenters = [110, 175, 228, 284, 338, 402];
     for (const cx of wearCenters) {
       const grad = ctx.createLinearGradient(cx - 22, 0, cx + 22, 0);
       grad.addColorStop(0, 'rgba(0,0,0,0)');
-      grad.addColorStop(0.5, this.config.id === 'tokyo' ? 'rgba(56,189,248,0.08)' : 'rgba(8,10,14,0.26)');
+      grad.addColorStop(0.5, 'rgba(8,10,14,0.24)');
       grad.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = grad;
       ctx.fillRect(cx - 22, 0, 44, 512);
@@ -376,16 +383,65 @@ export class TrackBuilder {
       ctx.fillRect(0, 0, 512, 512);
     }
 
-    // Shoulder lines
-    ctx.fillStyle = theme.shoulderColor;
-    ctx.fillRect(40, 0, 9, 512);
-    ctx.fillRect(463, 0, 9, 512);
+    if (isCityStreet) {
+      // Subtle transverse asphalt seam lines
+      ctx.fillStyle = 'rgba(10, 12, 16, 0.24)';
+      ctx.fillRect(0, 252, 512, 4);
 
-    // Dashed lane dividers
-    ctx.fillStyle = theme.laneColor;
-    for (let y = 0; y < 512; y += 128) {
-      ctx.fillRect(182, y + 18, 7, 74);
-      ctx.fillRect(323, y + 18, 7, 74);
+      // Outer crisp white gutter / edge lines
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(28, 0, 6, 512);
+      ctx.fillRect(478, 0, 6, 512);
+
+      // Double solid amber-yellow center lines dividing opposing city lanes
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(246, 0, 6, 512);
+      ctx.fillRect(260, 0, 6, 512);
+
+      // Dashed white inner lane dividers
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.86)';
+      for (let y = 0; y < 512; y += 128) {
+        ctx.fillRect(138, y + 20, 6, 68);
+        ctx.fillRect(368, y + 20, 6, 68);
+      }
+    } else if (isF1Street) {
+      // Subtle dark rubbered-in F1 racing line down center
+      const raceLine = ctx.createLinearGradient(170, 0, 342, 0);
+      raceLine.addColorStop(0, 'rgba(0,0,0,0)');
+      raceLine.addColorStop(0.5, 'rgba(5,7,12,0.34)');
+      raceLine.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = raceLine;
+      ctx.fillRect(170, 0, 172, 512);
+
+      // Crisp FIA Grand Prix white track-limit edge lines (no highway yellow shoulders/dashes)
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(34, 0, 8, 512);
+      ctx.fillRect(470, 0, 8, 512);
+    } else if (theme.roadStyle === 'dubai_boulevard') {
+      // Luxury 4-lane Sheikh Zayed Boulevard: warm gold outer shoulder lines
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(34, 0, 8, 512);
+      ctx.fillRect(470, 0, 8, 512);
+
+      // Three crisp white dashed lane dividers (4 lanes)
+      ctx.fillStyle = 'rgba(255, 251, 235, 0.92)';
+      for (let y = 0; y < 512; y += 128) {
+        ctx.fillRect(148, y + 18, 6, 74);
+        ctx.fillRect(253, y + 18, 6, 74);
+        ctx.fillRect(358, y + 18, 6, 74);
+      }
+    } else {
+      // Shoulder lines
+      ctx.fillStyle = theme.shoulderColor;
+      ctx.fillRect(40, 0, 9, 512);
+      ctx.fillRect(463, 0, 9, 512);
+
+      // Dashed lane dividers
+      ctx.fillStyle = theme.laneColor;
+      for (let y = 0; y < 512; y += 128) {
+        ctx.fillRect(182, y + 18, 7, 74);
+        ctx.fillRect(323, y + 18, 7, 74);
+      }
     }
 
     const texture = this.trackDisposable(new THREE.CanvasTexture(canvas));
@@ -401,11 +457,11 @@ export class TrackBuilder {
     canvas.width = 64;
     canvas.height = 256;
     const ctx = canvas.getContext('2d')!;
-    const isTokyo = this.config.id === 'tokyo';
+    const isCityStreet = this.config.theme.roadStyle === 'city_street';
 
     for (let i = 0; i < 8; i++) {
-      if (isTokyo) {
-        ctx.fillStyle = i % 2 === 0 ? '#22d3ee' : '#e879f9';
+      if (isCityStreet) {
+        ctx.fillStyle = i % 2 === 0 ? '#f8fafc' : '#334155';
       } else {
         ctx.fillStyle = i % 2 === 0 ? '#d92626' : '#f1f5f9';
       }
@@ -442,7 +498,9 @@ export class TrackBuilder {
     }
 
     ctx.strokeStyle =
-      this.config.id === 'tokyo' ? 'rgba(56, 189, 248, 0.14)' : 'rgba(58, 54, 48, 0.18)';
+      this.config.theme.roadStyle === 'city_street'
+        ? 'rgba(72, 76, 86, 0.24)'
+        : 'rgba(58, 54, 48, 0.18)';
     ctx.lineWidth = 4;
     for (let g = 0; g < 512; g += 128) {
       ctx.beginPath();
@@ -644,29 +702,75 @@ export class TrackBuilder {
     ground.receiveShadow = true;
     this.group.add(ground);
 
-    // Turquoise harbor water plane flanking the Monaco street circuit
+    // Port Hercule & Mediterranean Sea wrapping South and East of the Circuit de Monaco
     if (this.config.theme.groundIsHarbor) {
-      const waterGeo = this.trackDisposable(new THREE.PlaneGeometry(1800, 2200));
-      waterGeo.rotateX(-Math.PI / 2);
       const waterMat = this.trackDisposable(
         new THREE.MeshStandardMaterial({
           color: '#0891b2',
-          roughness: 0.16,
-          metalness: 0.55,
+          roughness: 0.14,
+          metalness: 0.58,
         })
       );
-      const water = new THREE.Mesh(waterGeo, waterMat);
-      water.position.set(-915, 0.35, -80);
-      this.group.add(water);
 
-      // Harbor quay promenade strip along waterfront edge
-      const quayGeo = this.trackDisposable(new THREE.BoxGeometry(16, 1.4, 2200));
+      // South Port Hercule basin (z = 294..1700)
+      const southWaterGeo = this.trackDisposable(new THREE.PlaneGeometry(2400, 1406));
+      southWaterGeo.rotateX(-Math.PI / 2);
+      const southWater = new THREE.Mesh(southWaterGeo, waterMat);
+      southWater.position.set(700, 0.35, 997);
+      this.group.add(southWater);
+
+      // East Mediterranean offshore expanse (x = 404..1800)
+      const eastWaterGeo = this.trackDisposable(new THREE.PlaneGeometry(1396, 2600));
+      eastWaterGeo.rotateX(-Math.PI / 2);
+      const eastWater = new THREE.Mesh(eastWaterGeo, waterMat);
+      eastWater.position.set(1102, 0.35, -300);
+      this.group.add(eastWater);
+
+      // Pale Mediterranean limestone quay promenades
       const quayMat = this.trackDisposable(
-        new THREE.MeshStandardMaterial({ color: '#e5dfd5', roughness: 0.85 })
+        new THREE.MeshStandardMaterial({ color: '#e5dfd5', roughness: 0.86 })
       );
-      const quay = new THREE.Mesh(quayGeo, quayMat);
-      quay.position.set(-18, 0.7, -80);
-      this.group.add(quay);
+      const southQuayGeo = this.trackDisposable(new THREE.BoxGeometry(920, 1.4, 16));
+      const southQuay = new THREE.Mesh(southQuayGeo, quayMat);
+      southQuay.position.set(40, 0.7, 290);
+      this.group.add(southQuay);
+
+      const eastQuayGeo = this.trackDisposable(new THREE.BoxGeometry(16, 1.4, 960));
+      const eastQuay = new THREE.Mesh(eastQuayGeo, quayMat);
+      eastQuay.position.set(400, 0.7, -180);
+      this.group.add(eastQuay);
+    }
+
+    // Arabian Gulf coastline & Jumeirah Beach Promenade flanking the west side of Dubai
+    if (this.config.id === 'dubai') {
+      const gulfMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: '#06b6d4',
+          roughness: 0.14,
+          metalness: 0.56,
+        })
+      );
+      const gulfGeo = this.trackDisposable(new THREE.PlaneGeometry(1800, 3200));
+      gulfGeo.rotateX(-Math.PI / 2);
+      const gulfWater = new THREE.Mesh(gulfGeo, gulfMat);
+      gulfWater.position.set(-1354, 0.35, -240);
+      this.group.add(gulfWater);
+
+      const beachMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({ color: '#e6cfa8', roughness: 0.92, metalness: 0.0 })
+      );
+      const beachGeo = this.trackDisposable(new THREE.BoxGeometry(22, 0.9, 1700));
+      const beach = new THREE.Mesh(beachGeo, beachMat);
+      beach.position.set(-444, 0.45, -240);
+      this.group.add(beach);
+
+      const seawallMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({ color: '#f1ece2', roughness: 0.78, metalness: 0.05 })
+      );
+      const seawallGeo = this.trackDisposable(new THREE.BoxGeometry(2.5, 1.3, 1700));
+      const seawall = new THREE.Mesh(seawallGeo, seawallMat);
+      seawall.position.set(-454, 0.65, -240);
+      this.group.add(seawall);
     }
   }
 
@@ -737,90 +841,297 @@ export class TrackBuilder {
     const leftNeonIdx: number[] = [];
     const rightNeonPos: number[] = [];
     const rightNeonIdx: number[] = [];
+    const isCityStreet = theme.roadStyle === 'city_street';
 
-    for (let i = 0; i < count; i++) {
-      const s0 = this.samples[i];
-      const s1 = this.samples[(i + 1) % count];
-      const pt = (s: TrackSample, xOff: number, yOff: number) =>
-        s.position.clone().addScaledVector(s.right, xOff).addScaledVector(s.up, yOff);
+    if (isCityStreet) {
+      // Ground-level city street: raised paved concrete sidewalks + low steel pedestrian guardrails
+      const sidewalkInner = this.drivableHalfWidth + 0.35;
+      const sidewalkOuter = sidewalkInner + 4.6;
+      const sidewalkH = 0.24;
+      const railOffset = sidewalkInner + 0.22;
+      const railBot = sidewalkH + 0.42;
+      const railTop = sidewalkH + 0.72;
 
-      const li0 = pt(s0, -barrierInner, 0);
-      const li1 = pt(s1, -barrierInner, 0);
-      const lit0 = pt(s0, -barrierInner - 0.14, barrierHeight);
-      const lit1 = pt(s1, -barrierInner - 0.14, barrierHeight);
-      const lot0 = pt(s0, -barrierOuter, barrierHeight);
-      const lot1 = pt(s1, -barrierOuter, barrierHeight);
-      const lob0 = pt(s0, -barrierOuter, -deckDepth);
-      const lob1 = pt(s1, -barrierOuter, -deckDepth);
+      const sidewalkPositions: number[] = [];
+      const sidewalkIndices: number[] = [];
+      const railPositions: number[] = [];
+      const railIndices: number[] = [];
 
-      pushQuad(structPositions, structIndices, li0, lit0, lit1, li1);
-      pushQuad(structPositions, structIndices, lit0, lot0, lot1, lit1);
-      pushQuad(structPositions, structIndices, lot0, lob0, lob1, lot1);
+      for (let i = 0; i < count; i++) {
+        const s0 = this.samples[i];
+        const s1 = this.samples[(i + 1) % count];
+        const pt = (s: TrackSample, xOff: number, yOff: number) =>
+          s.position.clone().addScaledVector(s.right, xOff).addScaledVector(s.up, yOff);
 
-      const ri0 = pt(s0, barrierInner, 0);
-      const ri1 = pt(s1, barrierInner, 0);
-      const rit0 = pt(s0, barrierInner + 0.14, barrierHeight);
-      const rit1 = pt(s1, barrierInner + 0.14, barrierHeight);
-      const rot0 = pt(s0, barrierOuter, barrierHeight);
-      const rot1 = pt(s1, barrierOuter, barrierHeight);
-      const rob0 = pt(s0, barrierOuter, -deckDepth);
-      const rob1 = pt(s1, barrierOuter, -deckDepth);
-
-      pushQuad(structPositions, structIndices, ri1, rit1, rit0, ri0);
-      pushQuad(structPositions, structIndices, rit1, rot1, rot0, rit0);
-      pushQuad(structPositions, structIndices, rot1, rob1, rob0, rot0);
-      pushQuad(structPositions, structIndices, lob1, lob0, rob0, rob1);
-
-      if (theme.neonBarrierColors) {
+        // Left sidewalk curb face + top deck + outer edge
         pushQuad(
-          leftNeonPos,
-          leftNeonIdx,
-          pt(s0, -barrierInner + 0.04, 0.86),
-          pt(s0, -barrierInner + 0.04, 1.06),
-          pt(s1, -barrierInner + 0.04, 1.06),
-          pt(s1, -barrierInner + 0.04, 0.86)
+          sidewalkPositions,
+          sidewalkIndices,
+          pt(s0, -sidewalkInner, 0),
+          pt(s0, -sidewalkInner, sidewalkH),
+          pt(s1, -sidewalkInner, sidewalkH),
+          pt(s1, -sidewalkInner, 0)
         );
         pushQuad(
-          rightNeonPos,
-          rightNeonIdx,
-          pt(s1, barrierInner - 0.04, 0.86),
-          pt(s1, barrierInner - 0.04, 1.06),
-          pt(s0, barrierInner - 0.04, 1.06),
-          pt(s0, barrierInner - 0.04, 0.86)
+          sidewalkPositions,
+          sidewalkIndices,
+          pt(s0, -sidewalkInner, sidewalkH),
+          pt(s0, -sidewalkOuter, sidewalkH),
+          pt(s1, -sidewalkOuter, sidewalkH),
+          pt(s1, -sidewalkInner, sidewalkH)
+        );
+        pushQuad(
+          sidewalkPositions,
+          sidewalkIndices,
+          pt(s0, -sidewalkOuter, sidewalkH),
+          pt(s0, -sidewalkOuter, -0.2),
+          pt(s1, -sidewalkOuter, -0.2),
+          pt(s1, -sidewalkOuter, sidewalkH)
+        );
+
+        // Right sidewalk curb face + top deck + outer edge
+        pushQuad(
+          sidewalkPositions,
+          sidewalkIndices,
+          pt(s1, sidewalkInner, 0),
+          pt(s1, sidewalkInner, sidewalkH),
+          pt(s0, sidewalkInner, sidewalkH),
+          pt(s0, sidewalkInner, 0)
+        );
+        pushQuad(
+          sidewalkPositions,
+          sidewalkIndices,
+          pt(s1, sidewalkInner, sidewalkH),
+          pt(s1, sidewalkOuter, sidewalkH),
+          pt(s0, sidewalkOuter, sidewalkH),
+          pt(s0, sidewalkInner, sidewalkH)
+        );
+        pushQuad(
+          sidewalkPositions,
+          sidewalkIndices,
+          pt(s1, sidewalkOuter, sidewalkH),
+          pt(s1, sidewalkOuter, -0.2),
+          pt(s0, sidewalkOuter, -0.2),
+          pt(s0, sidewalkOuter, sidewalkH)
+        );
+
+        // Low urban steel pedestrian rails on both sidewalks
+        pushQuad(
+          railPositions,
+          railIndices,
+          pt(s0, -railOffset, railBot),
+          pt(s0, -railOffset, railTop),
+          pt(s1, -railOffset, railTop),
+          pt(s1, -railOffset, railBot)
+        );
+        pushQuad(
+          railPositions,
+          railIndices,
+          pt(s1, railOffset, railBot),
+          pt(s1, railOffset, railTop),
+          pt(s0, railOffset, railTop),
+          pt(s0, railOffset, railBot)
         );
       }
-    }
 
-    const structGeo = this.trackDisposable(new THREE.BufferGeometry());
-    structGeo.setAttribute('position', new THREE.Float32BufferAttribute(structPositions, 3));
-    structGeo.setIndex(structIndices);
-    structGeo.computeVertexNormals();
+      const swGeo = this.trackDisposable(new THREE.BufferGeometry());
+      swGeo.setAttribute('position', new THREE.Float32BufferAttribute(sidewalkPositions, 3));
+      swGeo.setIndex(sidewalkIndices);
+      swGeo.computeVertexNormals();
+      const swMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.9, metalness: 0.04 })
+      );
+      const swMesh = new THREE.Mesh(swGeo, swMat);
+      swMesh.receiveShadow = true;
+      this.group.add(swMesh);
 
-    const structMat = this.trackDisposable(
-      new THREE.MeshStandardMaterial({
-        color: theme.barrierColor,
-        roughness: 0.86,
-        metalness: 0.1,
-      })
-    );
-    const structMesh = new THREE.Mesh(structGeo, structMat);
-    structMesh.receiveShadow = true;
-    this.group.add(structMesh);
+      const railGeo = this.trackDisposable(new THREE.BufferGeometry());
+      railGeo.setAttribute('position', new THREE.Float32BufferAttribute(railPositions, 3));
+      railGeo.setIndex(railIndices);
+      railGeo.computeVertexNormals();
+      const railMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: '#94a3b8',
+          roughness: 0.45,
+          metalness: 0.65,
+          side: THREE.DoubleSide,
+        })
+      );
+      this.group.add(new THREE.Mesh(railGeo, railMat));
 
-    // Glowing cyan/magenta neon barrier accent strips for Tokyo
-    if (theme.neonBarrierColors) {
-      const [leftHex, rightHex] = theme.neonBarrierColors;
-      const lnGeo = this.trackDisposable(new THREE.BufferGeometry());
-      lnGeo.setAttribute('position', new THREE.Float32BufferAttribute(leftNeonPos, 3));
-      lnGeo.setIndex(leftNeonIdx);
-      const lnMat = this.trackDisposable(new THREE.MeshBasicMaterial({ color: leftHex }));
-      this.group.add(new THREE.Mesh(lnGeo, lnMat));
+      // Zebra pedestrian crosswalks at key city intersections
+      const cwCanvas = document.createElement('canvas');
+      cwCanvas.width = 512;
+      cwCanvas.height = 128;
+      const cwCtx = cwCanvas.getContext('2d')!;
+      cwCtx.clearRect(0, 0, 512, 128);
+      cwCtx.fillStyle = 'rgba(241, 245, 249, 0.86)';
+      for (let sx = 24; sx < 488; sx += 44) {
+        cwCtx.fillRect(sx, 12, 24, 104);
+      }
+      const cwTex = this.trackDisposable(new THREE.CanvasTexture(cwCanvas));
+      cwTex.colorSpace = THREE.SRGBColorSpace;
+      const cwGeo = this.trackDisposable(new THREE.PlaneGeometry(this.drivableHalfWidth * 1.94, 4.2));
+      cwGeo.rotateX(-Math.PI / 2);
+      const cwMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          map: cwTex,
+          transparent: true,
+          roughness: 0.78,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+        })
+      );
+      const crosswalkIndices = [24, 95, 175, 255, 335, 415, 495, 575];
+      for (const idx of crosswalkIndices) {
+        const s = this.samples[idx % count];
+        const cw = new THREE.Mesh(cwGeo, cwMat);
+        cw.position.copy(s.position).addScaledVector(s.up, 0.025);
+        cw.rotation.y = Math.atan2(-s.tangent.x, -s.tangent.z);
+        cw.receiveShadow = true;
+        this.group.add(cw);
+      }
+    } else {
+      for (let i = 0; i < count; i++) {
+        const s0 = this.samples[i];
+        const s1 = this.samples[(i + 1) % count];
+        const pt = (s: TrackSample, xOff: number, yOff: number) =>
+          s.position.clone().addScaledVector(s.right, xOff).addScaledVector(s.up, yOff);
 
-      const rnGeo = this.trackDisposable(new THREE.BufferGeometry());
-      rnGeo.setAttribute('position', new THREE.Float32BufferAttribute(rightNeonPos, 3));
-      rnGeo.setIndex(rightNeonIdx);
-      const rnMat = this.trackDisposable(new THREE.MeshBasicMaterial({ color: rightHex }));
-      this.group.add(new THREE.Mesh(rnGeo, rnMat));
+        const li0 = pt(s0, -barrierInner, 0);
+        const li1 = pt(s1, -barrierInner, 0);
+        const lit0 = pt(s0, -barrierInner - 0.14, barrierHeight);
+        const lit1 = pt(s1, -barrierInner - 0.14, barrierHeight);
+        const lot0 = pt(s0, -barrierOuter, barrierHeight);
+        const lot1 = pt(s1, -barrierOuter, barrierHeight);
+        const lob0 = pt(s0, -barrierOuter, -deckDepth);
+        const lob1 = pt(s1, -barrierOuter, -deckDepth);
+
+        pushQuad(structPositions, structIndices, li0, lit0, lit1, li1);
+        pushQuad(structPositions, structIndices, lit0, lot0, lot1, lit1);
+        pushQuad(structPositions, structIndices, lot0, lob0, lob1, lot1);
+
+        const ri0 = pt(s0, barrierInner, 0);
+        const ri1 = pt(s1, barrierInner, 0);
+        const rit0 = pt(s0, barrierInner + 0.14, barrierHeight);
+        const rit1 = pt(s1, barrierInner + 0.14, barrierHeight);
+        const rot0 = pt(s0, barrierOuter, barrierHeight);
+        const rot1 = pt(s1, barrierOuter, barrierHeight);
+        const rob0 = pt(s0, barrierOuter, -deckDepth);
+        const rob1 = pt(s1, barrierOuter, -deckDepth);
+
+        pushQuad(structPositions, structIndices, ri1, rit1, rit0, ri0);
+        pushQuad(structPositions, structIndices, rit1, rot1, rot0, rit0);
+        pushQuad(structPositions, structIndices, rot1, rob1, rob0, rot0);
+        pushQuad(structPositions, structIndices, lob1, lob0, rob0, rob1);
+
+        if (theme.neonBarrierColors) {
+          pushQuad(
+            leftNeonPos,
+            leftNeonIdx,
+            pt(s0, -barrierInner + 0.04, 0.86),
+            pt(s0, -barrierInner + 0.04, 1.06),
+            pt(s1, -barrierInner + 0.04, 1.06),
+            pt(s1, -barrierInner + 0.04, 0.86)
+          );
+          pushQuad(
+            rightNeonPos,
+            rightNeonIdx,
+            pt(s1, barrierInner - 0.04, 0.86),
+            pt(s1, barrierInner - 0.04, 1.06),
+            pt(s0, barrierInner - 0.04, 1.06),
+            pt(s0, barrierInner - 0.04, 0.86)
+          );
+        }
+      }
+
+      const structGeo = this.trackDisposable(new THREE.BufferGeometry());
+      structGeo.setAttribute('position', new THREE.Float32BufferAttribute(structPositions, 3));
+      structGeo.setIndex(structIndices);
+      structGeo.computeVertexNormals();
+
+      const structMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: theme.barrierColor,
+          roughness:
+            theme.roadStyle === 'f1_street'
+              ? 0.35
+              : theme.roadStyle === 'dubai_boulevard'
+                ? 0.48
+                : 0.86,
+          metalness:
+            theme.roadStyle === 'f1_street'
+              ? 0.65
+              : theme.roadStyle === 'dubai_boulevard'
+                ? 0.22
+                : 0.1,
+        })
+      );
+      const structMesh = new THREE.Mesh(structGeo, structMat);
+      structMesh.receiveShadow = true;
+      this.group.add(structMesh);
+
+      // Monaco GP red-and-white safety trim stripe along top of silver Armco barriers
+      if (theme.roadStyle === 'f1_street') {
+        const trimPos: number[] = [];
+        const trimUvs: number[] = [];
+        const trimIdx: number[] = [];
+        for (let i = 0; i < count; i++) {
+          const s0 = this.samples[i];
+          const s1 = this.samples[(i + 1) % count];
+          const pt = (s: TrackSample, xOff: number, yOff: number) =>
+            s.position.clone().addScaledVector(s.right, xOff).addScaledVector(s.up, yOff);
+          const u0 = i * 0.5;
+          const u1 = u0 + 0.5;
+
+          const baseL = trimPos.length / 3;
+          const l0 = pt(s0, -barrierInner - 0.09, barrierHeight - 0.24);
+          const l1 = pt(s0, -barrierInner - 0.12, barrierHeight - 0.01);
+          const l2 = pt(s1, -barrierInner - 0.12, barrierHeight - 0.01);
+          const l3 = pt(s1, -barrierInner - 0.09, barrierHeight - 0.24);
+          trimPos.push(l0.x, l0.y, l0.z, l1.x, l1.y, l1.z, l2.x, l2.y, l2.z, l3.x, l3.y, l3.z);
+          trimUvs.push(0, u0, 1, u0, 1, u1, 0, u1);
+          trimIdx.push(baseL, baseL + 1, baseL + 2, baseL, baseL + 2, baseL + 3);
+
+          const baseR = trimPos.length / 3;
+          const r0 = pt(s1, barrierInner + 0.09, barrierHeight - 0.24);
+          const r1 = pt(s1, barrierInner + 0.12, barrierHeight - 0.01);
+          const r2 = pt(s0, barrierInner + 0.12, barrierHeight - 0.01);
+          const r3 = pt(s0, barrierInner + 0.09, barrierHeight - 0.24);
+          trimPos.push(r0.x, r0.y, r0.z, r1.x, r1.y, r1.z, r2.x, r2.y, r2.z, r3.x, r3.y, r3.z);
+          trimUvs.push(0, u0, 1, u0, 1, u1, 0, u1);
+          trimIdx.push(baseR, baseR + 1, baseR + 2, baseR, baseR + 2, baseR + 3);
+        }
+        const trimGeo = this.trackDisposable(new THREE.BufferGeometry());
+        trimGeo.setAttribute('position', new THREE.Float32BufferAttribute(trimPos, 3));
+        trimGeo.setAttribute('uv', new THREE.Float32BufferAttribute(trimUvs, 2));
+        trimGeo.setIndex(trimIdx);
+        trimGeo.computeVertexNormals();
+        const trimMat = this.trackDisposable(
+          new THREE.MeshStandardMaterial({
+            map: this.createCurbTexture(anisotropy),
+            roughness: 0.55,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+          })
+        );
+        this.group.add(new THREE.Mesh(trimGeo, trimMat));
+      }
+
+      if (theme.neonBarrierColors) {
+        const [leftHex, rightHex] = theme.neonBarrierColors;
+        const lnGeo = this.trackDisposable(new THREE.BufferGeometry());
+        lnGeo.setAttribute('position', new THREE.Float32BufferAttribute(leftNeonPos, 3));
+        lnGeo.setIndex(leftNeonIdx);
+        const lnMat = this.trackDisposable(new THREE.MeshBasicMaterial({ color: leftHex }));
+        this.group.add(new THREE.Mesh(lnGeo, lnMat));
+
+        const rnGeo = this.trackDisposable(new THREE.BufferGeometry());
+        rnGeo.setAttribute('position', new THREE.Float32BufferAttribute(rightNeonPos, 3));
+        rnGeo.setIndex(rightNeonIdx);
+        const rnMat = this.trackDisposable(new THREE.MeshBasicMaterial({ color: rightHex }));
+        this.group.add(new THREE.Mesh(rnGeo, rnMat));
+      }
     }
 
     // Checkered start/finish stripe
@@ -852,6 +1163,43 @@ export class TrackBuilder {
     stripMesh.rotation.y = Math.atan2(-startSample.tangent.x, -startSample.tangent.z);
     stripMesh.receiveShadow = true;
     this.group.add(stripMesh);
+
+    // 9 staggered white F1 starting grid boxes behind the start/finish line on Monaco
+    if (theme.roadStyle === 'f1_street') {
+      const boxCanvas = document.createElement('canvas');
+      boxCanvas.width = 128;
+      boxCanvas.height = 192;
+      const bCtx = boxCanvas.getContext('2d')!;
+      bCtx.clearRect(0, 0, 128, 192);
+      bCtx.strokeStyle = 'rgba(248, 250, 252, 0.92)';
+      bCtx.lineWidth = 10;
+      bCtx.beginPath();
+      bCtx.moveTo(10, 62);
+      bCtx.lineTo(10, 10);
+      bCtx.lineTo(118, 10);
+      bCtx.lineTo(118, 62);
+      bCtx.stroke();
+      const boxTex = this.trackDisposable(new THREE.CanvasTexture(boxCanvas));
+      boxTex.colorSpace = THREE.SRGBColorSpace;
+      const boxGeo = this.trackDisposable(new THREE.PlaneGeometry(2.8, 4.6));
+      boxGeo.rotateX(-Math.PI / 2);
+      const boxMat = this.trackDisposable(
+        new THREE.MeshBasicMaterial({
+          map: boxTex,
+          transparent: true,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+        })
+      );
+
+      for (let slot = 0; slot < 9; slot++) {
+        const pose = this.getGridPose(slot);
+        const gridBox = new THREE.Mesh(boxGeo, boxMat);
+        gridBox.position.copy(pose.position).setY(pose.position.y + 0.03);
+        gridBox.rotation.y = pose.heading;
+        this.group.add(gridBox);
+      }
+    }
   }
 
   private buildCornerCurbs(anisotropy: number): void {
@@ -864,7 +1212,7 @@ export class TrackBuilder {
       })
     );
 
-    const threshold = this.config.id === 'monaco' ? 0.024 : 0.04;
+    const threshold = this.config.id === 'monaco' ? 0.022 : 0.04;
     const positions: number[] = [];
     const uvs: number[] = [];
     const indices: number[] = [];
@@ -1034,20 +1382,258 @@ export class TrackBuilder {
     this.group.add(heads);
   }
 
+  private buildMonacoTunnel(): void {
+    // Tunnel Louis II (samples 316..372): solid hillside wall, concrete roof, open sea-view colonnade & warm ceiling LEDs
+    const startIdx = 316;
+    const endIdx = 372;
+    const tunnelHeight = 7.8;
+    const wallX = this.drivableHalfWidth + 1.15;
+
+    const concretePos: number[] = [];
+    const concreteIdx: number[] = [];
+    const pushQuad = (
+      a: THREE.Vector3,
+      b: THREE.Vector3,
+      c: THREE.Vector3,
+      d: THREE.Vector3
+    ) => {
+      const base = concretePos.length / 3;
+      concretePos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z);
+      concreteIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+
+    const pillarTransforms: THREE.Matrix4[] = [];
+    const lightTransforms: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+
+    for (let i = startIdx; i < endIdx; i++) {
+      const s0 = this.samples[i % this.sampleCount];
+      const s1 = this.samples[(i + 1) % this.sampleCount];
+      const pt = (s: TrackSample, xOff: number, yOff: number) =>
+        s.position.clone().addScaledVector(s.right, xOff).addScaledVector(s.up, yOff);
+
+      // Solid inner hillside wall (right side of clockwise tunnel)
+      pushQuad(
+        pt(s0, wallX, 0),
+        pt(s0, wallX, tunnelHeight),
+        pt(s1, wallX, tunnelHeight),
+        pt(s1, wallX, 0)
+      );
+      // Flat tunnel ceiling + exterior roof slab
+      pushQuad(
+        pt(s0, -wallX, tunnelHeight),
+        pt(s0, wallX, tunnelHeight),
+        pt(s1, wallX, tunnelHeight),
+        pt(s1, -wallX, tunnelHeight)
+      );
+      pushQuad(
+        pt(s0, -wallX, tunnelHeight + 1.1),
+        pt(s1, -wallX, tunnelHeight + 1.1),
+        pt(s1, wallX + 0.6, tunnelHeight + 1.1),
+        pt(s0, wallX + 0.6, tunnelHeight + 1.1)
+      );
+      // Outer harbor fascia beam (top edge above colonnade openings)
+      pushQuad(
+        pt(s0, -wallX, tunnelHeight - 0.5),
+        pt(s0, -wallX, tunnelHeight + 1.1),
+        pt(s1, -wallX, tunnelHeight + 1.1),
+        pt(s1, -wallX, tunnelHeight - 0.5)
+      );
+
+      if ((i - startIdx) % 3 === 0) {
+        const yaw = Math.atan2(-s0.tangent.x, -s0.tangent.z);
+        const pillarPos = pt(s0, -wallX + 0.25, tunnelHeight * 0.5);
+        dummy.position.copy(pillarPos);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        pillarTransforms.push(dummy.matrix.clone());
+
+        const lightPos = pt(s0, 0, tunnelHeight - 0.12);
+        dummy.position.copy(lightPos);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.updateMatrix();
+        lightTransforms.push(dummy.matrix.clone());
+      }
+    }
+
+    const tunnelGeo = this.trackDisposable(new THREE.BufferGeometry());
+    tunnelGeo.setAttribute('position', new THREE.Float32BufferAttribute(concretePos, 3));
+    tunnelGeo.setIndex(concreteIdx);
+    tunnelGeo.computeVertexNormals();
+    const tunnelMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: '#6b7280',
+        roughness: 0.88,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+      })
+    );
+    this.group.add(new THREE.Mesh(tunnelGeo, tunnelMat));
+
+    if (pillarTransforms.length > 0) {
+      const pGeo = this.trackDisposable(new THREE.BoxGeometry(1.15, tunnelHeight, 1.35));
+      const pMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.82 })
+      );
+      const pillars = this.trackDisposable(new THREE.InstancedMesh(pGeo, pMat, pillarTransforms.length));
+      for (let i = 0; i < pillarTransforms.length; i++) pillars.setMatrixAt(i, pillarTransforms[i]);
+      pillars.instanceMatrix.needsUpdate = true;
+      this.group.add(pillars);
+    }
+
+    if (lightTransforms.length > 0) {
+      const lGeo = this.trackDisposable(new THREE.BoxGeometry(4.2, 0.18, 0.45));
+      const lMat = this.trackDisposable(new THREE.MeshBasicMaterial({ color: '#fff7db' }));
+      const lights = this.trackDisposable(new THREE.InstancedMesh(lGeo, lMat, lightTransforms.length));
+      for (let i = 0; i < lightTransforms.length; i++) lights.setMatrixAt(i, lightTransforms[i]);
+      lights.instanceMatrix.needsUpdate = true;
+      this.group.add(lights);
+    }
+  }
+
+  private buildMonacoLandmarks(): void {
+    // 1. Monte Carlo Casino outside Casino Square hilltop
+    const casino = new THREE.Group();
+    casino.position.set(240, 14, -375);
+
+    const creamMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#f3e7d3', roughness: 0.72, metalness: 0.05 })
+    );
+    const roofMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#115e59', roughness: 0.42, metalness: 0.45 })
+    );
+    const domeMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#2dd4bf', roughness: 0.38, metalness: 0.55 })
+    );
+    const darkArchMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.65 })
+    );
+
+    const mainHall = new THREE.Mesh(this.trackDisposable(new THREE.BoxGeometry(68, 22, 34)), creamMat);
+    mainHall.position.y = 11;
+    casino.add(mainHall);
+
+    const pediment = new THREE.Mesh(this.trackDisposable(new THREE.BoxGeometry(30, 8, 36)), creamMat);
+    pediment.position.set(0, 24, 2);
+    casino.add(pediment);
+
+    const mansard = new THREE.Mesh(this.trackDisposable(new THREE.BoxGeometry(70, 5, 36)), roofMat);
+    mansard.position.y = 23;
+    casino.add(mansard);
+
+    // Twin iconic oxidized-copper green domes
+    const domeGeo = this.trackDisposable(new THREE.SphereGeometry(8.5, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.55));
+    for (const dx of [-24, 24]) {
+      const towerBase = new THREE.Mesh(this.trackDisposable(new THREE.BoxGeometry(16, 10, 16)), creamMat);
+      towerBase.position.set(dx, 28, 6);
+      casino.add(towerBase);
+
+      const dome = new THREE.Mesh(domeGeo, domeMat);
+      dome.position.set(dx, 32, 6);
+      casino.add(dome);
+    }
+
+    // Classical front arches & columns
+    for (let cx = -22; cx <= 22; cx += 11) {
+      const arch = new THREE.Mesh(this.trackDisposable(new THREE.BoxGeometry(6.5, 10, 1.5)), darkArchMat);
+      arch.position.set(cx, 5, 17.2);
+      casino.add(arch);
+    }
+    this.group.add(casino);
+
+    // 2. Port Hercule luxury superyachts moored along the South quay & offshore East of the tunnel
+    const whiteMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.28, metalness: 0.15 })
+    );
+    const navyMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.35, metalness: 0.3 })
+    );
+    const glassMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.12, metalness: 0.8 })
+    );
+
+    const buildYacht = (x: number, z: number, yaw: number, scale: number) => {
+      const y = new THREE.Group();
+      y.position.set(x, 0.4, z);
+      y.rotation.y = yaw;
+      y.scale.setScalar(scale);
+
+      const hull = new THREE.Mesh(this.trackDisposable(new THREE.BoxGeometry(4.6, 2.2, 18)), whiteMat);
+      hull.position.y = 1.1;
+      y.add(hull);
+
+      const stripe = new THREE.Mesh(this.trackDisposable(new THREE.BoxGeometry(4.75, 0.55, 18.2)), navyMat);
+      stripe.position.y = 0.5;
+      y.add(stripe);
+
+      const bow = new THREE.Mesh(this.trackDisposable(new THREE.ConeGeometry(2.3, 4.6, 4)), whiteMat);
+      bow.rotation.x = -Math.PI / 2;
+      bow.rotation.y = Math.PI / 4;
+      bow.scale.set(1.0, 0.48, 1.0);
+      bow.position.set(0, 1.1, -10.8);
+      y.add(bow);
+
+      const deck1 = new THREE.Mesh(this.trackDisposable(new THREE.BoxGeometry(3.8, 1.8, 11.2)), whiteMat);
+      deck1.position.set(0, 3.0, 1.2);
+      y.add(deck1);
+
+      const win1 = new THREE.Mesh(this.trackDisposable(new THREE.BoxGeometry(3.92, 0.72, 9.6)), glassMat);
+      win1.position.set(0, 3.1, 0.9);
+      y.add(win1);
+
+      const deck2 = new THREE.Mesh(this.trackDisposable(new THREE.BoxGeometry(3.0, 1.4, 6.4)), whiteMat);
+      deck2.position.set(0, 4.5, 1.8);
+      y.add(deck2);
+
+      const mast = new THREE.Mesh(this.trackDisposable(new THREE.CylinderGeometry(0.12, 0.25, 3.8, 6)), whiteMat);
+      mast.position.set(0, 6.8, 1.2);
+      y.add(mast);
+
+      this.group.add(y);
+    };
+
+    // South Port Hercule quay yachts
+    const southCoords: Array<[number, number, number, number]> = [
+      [-140, 326, 0.08, 1.15],
+      [-92, 336, -0.05, 1.35],
+      [-40, 330, 0.04, 1.05],
+      [18, 342, 0.1, 1.45],
+      [78, 332, -0.06, 1.2],
+      [135, 344, 0.03, 1.3],
+      [196, 334, -0.08, 1.1],
+      [255, 348, 0.12, 1.5],
+      [318, 338, 0.02, 1.25],
+      [62, 392, Math.PI * 0.42, 1.4],
+    ];
+    for (const [x, z, yaw, sc] of southCoords) buildYacht(x, z, yaw, sc);
+
+    // Offshore superyachts East of Tunnel Louis II
+    const eastCoords: Array<[number, number, number, number]> = [
+      [455, -20, Math.PI * 0.18, 1.3],
+      [485, 65, -Math.PI * 0.12, 1.5],
+      [460, 145, Math.PI * 0.06, 1.2],
+      [530, 195, -Math.PI * 0.25, 1.45],
+    ];
+    for (const [x, z, yaw, sc] of eastCoords) buildYacht(x, z, yaw, sc);
+  }
+
   private buildCityLandmark(anisotropy: number): void {
     const landmark = this.config.theme.landmarkType;
     if (landmark === 'kicc') {
       this.buildKICCLandmark(anisotropy);
     } else if (landmark === 'tokyo_tower') {
       this.buildTokyoTowerLandmark();
+    } else if (landmark === 'monaco_harbor') {
+      this.buildMonacoLandmarks();
     } else if (landmark === 'dubai_spire') {
-      this.buildDubaiSpireLandmark();
+      this.buildDubaiLandmarks();
     }
   }
 
   private buildKICCLandmark(anisotropy: number): void {
     const kicc = new THREE.Group();
-    kicc.position.set(-125, 0, -490);
+    kicc.position.set(-125, 0, 110);
 
     const stoneMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({ color: '#c8b298', roughness: 0.78, metalness: 0.08 })
@@ -1127,7 +1713,7 @@ export class TrackBuilder {
 
   private buildTokyoTowerLandmark(): void {
     const tower = new THREE.Group();
-    tower.position.set(-140, 0, -480);
+    tower.position.set(-90, 0, -445);
     const frameMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
         color: '#ef4444',
@@ -1155,38 +1741,392 @@ export class TrackBuilder {
     this.group.add(tower);
   }
 
-  private buildDubaiSpireLandmark(): void {
-    const spire = new THREE.Group();
-    spire.position.set(-160, 0, -560);
+  private buildDubaiLandmarks(): void {
+    // 1. Burj Khalifa (155, 0, -450): iconic Y-shaped 3-wing spiraling setbacks rising to 448 m
+    const burj = new THREE.Group();
+    burj.position.set(155, 0, -450);
+
     const glassMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
-        color: '#cbd5e1',
+        color: '#dbeafe',
         metalness: 0.85,
-        roughness: 0.18,
+        roughness: 0.16,
       })
     );
-    const tiers = [
-      { r1: 22, r2: 28, h: 70, y: 35 },
-      { r1: 15, r2: 21, h: 85, y: 112 },
-      { r1: 9, r2: 14, h: 90, y: 198 },
-      { r1: 3.5, r2: 8, h: 85, y: 284 },
-      { r1: 0.5, r2: 2.5, h: 55, y: 350 },
+    const ledMat = this.trackDisposable(
+      new THREE.MeshBasicMaterial({ color: '#fef3c7' })
+    );
+    const podiumMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#e5dac7', roughness: 0.62, metalness: 0.18 })
+    );
+
+    const podiumBase = new THREE.Mesh(
+      this.trackDisposable(new THREE.CylinderGeometry(44, 50, 12, 12)),
+      podiumMat
+    );
+    podiumBase.position.y = 6;
+    burj.add(podiumBase);
+
+    // Three staggered spiraling Y-wings at 0, 120, 240 degrees
+    const wingHeights = [
+      [88, 156, 224, 286, 315],
+      [74, 136, 198, 256, 296],
+      [60, 118, 174, 232, 274],
     ];
-    for (const t of tiers) {
+    const tierWidths = [15.5, 13.0, 10.5, 8.2, 6.2];
+    const tierLengths = [36, 31, 25, 20, 15];
+
+    for (let w = 0; w < 3; w++) {
+      const angle = (w * Math.PI * 2) / 3;
+      const wingGroup = new THREE.Group();
+      wingGroup.rotation.y = angle;
+      const heights = wingHeights[w];
+
+      for (let t = 0; t < heights.length; t++) {
+        const h = heights[t];
+        const prevH = t === 0 ? 0 : heights[t - 1];
+        const segH = h - prevH;
+        const len = tierLengths[t];
+        const wid = tierWidths[t];
+
+        const seg = new THREE.Mesh(
+          this.trackDisposable(new THREE.BoxGeometry(wid, segH, len)),
+          glassMat
+        );
+        seg.position.set(0, prevH + segH * 0.5, len * 0.42);
+        wingGroup.add(seg);
+
+        // Rounded outer wing nose
+        const nose = new THREE.Mesh(
+          this.trackDisposable(new THREE.CylinderGeometry(wid * 0.48, wid * 0.5, segH, 10)),
+          glassMat
+        );
+        nose.position.set(0, prevH + segH * 0.5, len * 0.92);
+        wingGroup.add(nose);
+
+        // Vertical warm-white LED accent rib running up outer wing edge
+        const rib = new THREE.Mesh(
+          this.trackDisposable(new THREE.BoxGeometry(0.55, segH, 0.55)),
+          ledMat
+        );
+        rib.position.set(0, prevH + segH * 0.5, len * 0.92 + wid * 0.5);
+        wingGroup.add(rib);
+      }
+      burj.add(wingGroup);
+    }
+
+    // Tapering central spire core up to 395 m
+    const coreTiers = [
+      { r1: 11.5, r2: 14.5, h: 110, y: 55 },
+      { r1: 8.5, r2: 11.2, h: 115, y: 168 },
+      { r1: 5.5, r2: 8.2, h: 98, y: 274 },
+      { r1: 2.2, r2: 5.2, h: 72, y: 359 },
+    ];
+    for (const c of coreTiers) {
       const m = new THREE.Mesh(
-        this.trackDisposable(new THREE.CylinderGeometry(t.r1, t.r2, t.h, 12)),
+        this.trackDisposable(new THREE.CylinderGeometry(c.r1, c.r2, c.h, 12)),
         glassMat
       );
-      m.position.y = t.y;
-      spire.add(m);
+      m.position.y = c.y;
+      burj.add(m);
     }
-    const beacon = new THREE.Mesh(
-      this.trackDisposable(new THREE.SphereGeometry(1.8, 10, 10)),
-      this.trackDisposable(new THREE.MeshBasicMaterial({ color: '#fbbf24' }))
+
+    // Metallic needle spire reaching 445 m + red beacon at 448 m
+    const needle = new THREE.Mesh(
+      this.trackDisposable(new THREE.CylinderGeometry(0.28, 1.85, 50, 10)),
+      this.trackDisposable(new THREE.MeshStandardMaterial({ color: '#f8fafc', metalness: 0.9, roughness: 0.12 }))
     );
-    beacon.position.y = 378;
-    spire.add(beacon);
-    this.group.add(spire);
+    needle.position.y = 420;
+    burj.add(needle);
+
+    const burjBeacon = new THREE.Mesh(
+      this.trackDisposable(new THREE.SphereGeometry(2.1, 10, 10)),
+      this.trackDisposable(new THREE.MeshBasicMaterial({ color: '#ff3b30' }))
+    );
+    burjBeacon.position.y = 448;
+    burj.add(burjBeacon);
+
+    this.group.add(burj);
+
+    // 2. Burj Al Arab (-560, 0, -210): offshore island, causeway, curved white dhow sail & helipad
+    const baa = new THREE.Group();
+    baa.position.set(-560, 0, -210);
+
+    const islandMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#dfd1b8', roughness: 0.85 })
+    );
+    const island = new THREE.Mesh(
+      this.trackDisposable(new THREE.CylinderGeometry(36, 42, 3.2, 16)),
+      islandMat
+    );
+    island.position.y = 1.6;
+    baa.add(island);
+
+    // Causeway bridge connecting island eastward to Jumeirah Beach Promenade
+    const bridgeMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#ece3d5', roughness: 0.72, metalness: 0.1 })
+    );
+    const causeway = new THREE.Mesh(
+      this.trackDisposable(new THREE.BoxGeometry(118, 2.2, 9)),
+      bridgeMat
+    );
+    causeway.position.set(58, 1.8, 0);
+    baa.add(causeway);
+
+    // Subtle warm gold bridge lights along both edges
+    const bridgeLightGeo = this.trackDisposable(new THREE.SphereGeometry(0.42, 6, 6));
+    const bridgeLightMat = this.trackDisposable(new THREE.MeshBasicMaterial({ color: '#fbbf24' }));
+    for (let bx = 12; bx <= 108; bx += 16) {
+      for (const side of [-1, 1]) {
+        const lamp = new THREE.Mesh(bridgeLightGeo, bridgeLightMat);
+        lamp.position.set(bx, 3.5, side * 4.2);
+        baa.add(lamp);
+      }
+    }
+
+    // White glowing dhow sail facade facing the coast (+X)
+    const sailMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: '#f8fafc',
+        emissive: '#38bdf8',
+        emissiveIntensity: 0.18,
+        roughness: 0.3,
+        metalness: 0.18,
+      })
+    );
+    const steelMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.78, roughness: 0.35 })
+    );
+    const goldTrimMat = this.trackDisposable(
+      new THREE.MeshBasicMaterial({ color: '#fbbf24' })
+    );
+
+    const sailSlices = [
+      { y: 18, h: 30, rx: 14, rz: 20, x: 2 },
+      { y: 48, h: 32, rx: 20, rz: 23, x: 5 },
+      { y: 78, h: 32, rx: 23, rz: 22, x: 6 },
+      { y: 108, h: 30, rx: 21, rz: 18, x: 4 },
+      { y: 136, h: 28, rx: 17, rz: 14, x: 1 },
+      { y: 158, h: 20, rx: 11, rz: 9, x: -3 },
+    ];
+    for (const s of sailSlices) {
+      const slice = new THREE.Mesh(
+        this.trackDisposable(new THREE.CylinderGeometry(s.rx * 0.96, s.rx, s.h, 14)),
+        sailMat
+      );
+      slice.scale.set(1.0, 1.0, s.rz / s.rx);
+      slice.position.set(s.x, s.y, 0);
+      baa.add(slice);
+    }
+
+    // Dark exoskeleton spine mast on ocean side (-X) + diagonal V-braces
+    const spine = new THREE.Mesh(
+      this.trackDisposable(new THREE.BoxGeometry(6.5, 178, 8.5)),
+      steelMat
+    );
+    spine.position.set(-14, 91, 0);
+    baa.add(spine);
+
+    const braceGeo = this.trackDisposable(new THREE.BoxGeometry(3.0, 48, 2.2));
+    for (const zSide of [-1, 1]) {
+      for (const by of [44, 92, 134]) {
+        const brace = new THREE.Mesh(braceGeo, steelMat);
+        brace.position.set(2, by, zSide * 19.5);
+        brace.rotation.z = by % 8 === 0 ? -0.58 : 0.58;
+        baa.add(brace);
+      }
+    }
+
+    // Skyview cantilevered bar restaurant near y = 136
+    const skyview = new THREE.Mesh(
+      this.trackDisposable(new THREE.BoxGeometry(10, 6.5, 36)),
+      steelMat
+    );
+    skyview.position.set(6, 136, 0);
+    baa.add(skyview);
+
+    // Signature cantilevered circular helipad projecting toward coast (+X) at y = 148
+    const helipadSupport = new THREE.Mesh(
+      this.trackDisposable(new THREE.BoxGeometry(16, 2.4, 8)),
+      steelMat
+    );
+    helipadSupport.position.set(18, 146.5, 0);
+    baa.add(helipadSupport);
+
+    const helipad = new THREE.Mesh(
+      this.trackDisposable(new THREE.CylinderGeometry(6.8, 6.2, 1.4, 16)),
+      this.trackDisposable(new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.45 }))
+    );
+    helipad.position.set(24, 148, 0);
+    baa.add(helipad);
+
+    const helipadRing = new THREE.Mesh(
+      this.trackDisposable(new THREE.CylinderGeometry(5.8, 5.8, 0.2, 16)),
+      goldTrimMat
+    );
+    helipadRing.position.set(24, 148.8, 0);
+    baa.add(helipadRing);
+
+    // Spire needle topping out at y = 212 with amber beacon
+    const baaSpire = new THREE.Mesh(
+      this.trackDisposable(new THREE.CylinderGeometry(0.35, 1.4, 48, 8)),
+      steelMat
+    );
+    baaSpire.position.set(-14, 188, 0);
+    baa.add(baaSpire);
+
+    const baaBeacon = new THREE.Mesh(
+      this.trackDisposable(new THREE.SphereGeometry(1.6, 10, 10)),
+      goldTrimMat
+    );
+    baaBeacon.position.set(-14, 212, 0);
+    baa.add(baaBeacon);
+
+    this.group.add(baa);
+
+    // 3. Dubai Frame (-40, 0, -900): giant gleaming gold frame ahead of Sheikh Zayed Road
+    const frame = new THREE.Group();
+    frame.position.set(-40, 0, -900);
+
+    const goldMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: '#f59e0b',
+        emissive: '#fbbf24',
+        emissiveIntensity: 0.16,
+        metalness: 0.82,
+        roughness: 0.24,
+      })
+    );
+    const frameGlassMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: '#0f172a',
+        metalness: 0.88,
+        roughness: 0.15,
+      })
+    );
+
+    const frameBase = new THREE.Mesh(
+      this.trackDisposable(new THREE.BoxGeometry(92, 14, 18)),
+      goldMat
+    );
+    frameBase.position.y = 7;
+    frame.add(frameBase);
+
+    const towerGeo = this.trackDisposable(new THREE.BoxGeometry(15, 145, 15));
+    for (const tx of [-38, 38]) {
+      const t = new THREE.Mesh(towerGeo, goldMat);
+      t.position.set(tx, 72.5, 0);
+      frame.add(t);
+    }
+
+    const skyDeck = new THREE.Mesh(
+      this.trackDisposable(new THREE.BoxGeometry(92, 16, 16)),
+      goldMat
+    );
+    skyDeck.position.y = 137;
+    frame.add(skyDeck);
+
+    const skyDeckGlass = new THREE.Mesh(
+      this.trackDisposable(new THREE.BoxGeometry(64, 7.5, 16.6)),
+      frameGlassMat
+    );
+    skyDeckGlass.position.y = 137;
+    frame.add(skyDeckGlass);
+
+    this.group.add(frame);
+
+    // 4. Instanced Palm Trees lining Sheikh Zayed Road, Jumeirah Beach & Dubai Marina
+    this.buildDubaiPalmTrees();
+  }
+
+  private buildDubaiPalmTrees(): void {
+    const rng = createRng(hashSeed('dubai_palms'));
+    const trunkMats: THREE.Matrix4[] = [];
+    const frondMats: THREE.Matrix4[] = [];
+    const frondColors: THREE.Color[] = [];
+    const dummy = new THREE.Object3D();
+    const leafShades = ['#2d6a3e', '#3f7d42', '#357440', '#4a8c4a'];
+    const targetMax = 148;
+    const minClear = this.roadWidth * 0.5 + 3.6;
+
+    const addPalm = (px: number, pz: number, baseY: number) => {
+      if (trunkMats.length >= targetMax) return;
+      if (px < -448) return;
+      if (this.getMinTrackClearanceXZ(px, pz, 2) < minClear) return;
+
+      const scale = 0.85 + rng() * 0.5;
+      const trunkH = 7.4 * scale;
+      const leanX = (rng() - 0.5) * 0.14;
+      const leanZ = (rng() - 0.5) * 0.14;
+
+      dummy.position.set(px, baseY + trunkH * 0.5, pz);
+      dummy.rotation.set(leanX, rng() * Math.PI * 2, leanZ);
+      dummy.scale.set(scale, trunkH, scale);
+      dummy.updateMatrix();
+      trunkMats.push(dummy.matrix.clone());
+
+      const crownX = px + Math.sin(leanZ) * trunkH * 0.45;
+      const crownZ = pz - Math.sin(leanX) * trunkH * 0.45;
+      const crownY = baseY + trunkH;
+      const baseYaw = rng() * Math.PI * 2;
+      const shade = new THREE.Color(leafShades[Math.floor(rng() * leafShades.length)]);
+
+      for (let f = 0; f < 6; f++) {
+        const yaw = baseYaw + (f / 6) * Math.PI * 2;
+        const frondLen = (3.1 + rng() * 0.5) * scale;
+        dummy.position.set(
+          crownX + Math.sin(yaw) * frondLen * 0.45,
+          crownY - 0.25 * scale,
+          crownZ + Math.cos(yaw) * frondLen * 0.45
+        );
+        dummy.rotation.set(0.38 + rng() * 0.12, yaw, 0);
+        dummy.scale.set(scale, scale, frondLen / 3.4);
+        dummy.updateMatrix();
+        frondMats.push(dummy.matrix.clone());
+        frondColors.push(shade);
+      }
+    };
+
+    // Boulevard palms flanking both sides of the circuit
+    for (let i = 6; i < this.sampleCount && trunkMats.length < 118; i += 10) {
+      const s = this.samples[i];
+      for (const side of [-1, 1]) {
+        if (rng() > 0.78) continue;
+        const dist = this.roadWidth * 0.5 + 4.4 + rng() * 2.8;
+        const px = s.position.x + s.right.x * side * dist;
+        const pz = s.position.z + s.right.z * side * dist;
+        addPalm(px, pz, Math.max(0, s.position.y - 2.6));
+      }
+    }
+
+    // Jumeirah Beach Promenade palm row at x = -441
+    for (let z = -760; z <= 220 && trunkMats.length < targetMax; z += 34) {
+      addPalm(-441 + (rng() - 0.5) * 2.5, z + (rng() - 0.5) * 6, 0.9);
+    }
+
+    if (trunkMats.length === 0) return;
+
+    const trunkGeo = this.trackDisposable(new THREE.CylinderGeometry(0.22, 0.44, 1, 6));
+    const trunkMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#7a5a3a', roughness: 0.92 })
+    );
+    const trunks = this.trackDisposable(new THREE.InstancedMesh(trunkGeo, trunkMat, trunkMats.length));
+    for (let i = 0; i < trunkMats.length; i++) trunks.setMatrixAt(i, trunkMats[i]);
+    trunks.instanceMatrix.needsUpdate = true;
+
+    const frondGeo = this.trackDisposable(new THREE.BoxGeometry(0.65, 0.14, 3.4));
+    const frondMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85 })
+    );
+    const fronds = this.trackDisposable(new THREE.InstancedMesh(frondGeo, frondMat, frondMats.length));
+    for (let i = 0; i < frondMats.length; i++) {
+      fronds.setMatrixAt(i, frondMats[i]);
+      fronds.setColorAt(i, frondColors[i]);
+    }
+    fronds.instanceMatrix.needsUpdate = true;
+    if (fronds.instanceColor) fronds.instanceColor.needsUpdate = true;
+
+    this.group.add(trunks, fronds);
   }
 
   private buildProceduralSkylineFallback(anisotropy: number): void {
@@ -1336,6 +2276,7 @@ export class TrackBuilder {
 
   private async populateGlbProps(): Promise<void> {
     const theme = this.config.theme;
+    const isCityStreet = theme.roadStyle === 'city_street';
     const isNightOrDusk = this.config.id === 'tokyo' || this.config.id === 'dubai';
     const propContainer = new THREE.Group();
     this.group.add(propContainer);
@@ -1348,19 +2289,36 @@ export class TrackBuilder {
     const trafficLightPlacements: PropPlacement[] = [];
     const stopSignPlacements: PropPlacement[] = [];
 
-    const edge = this.roadWidth * 0.5 + 1.05;
+    const edge = isCityStreet ? this.drivableHalfWidth + 1.65 : this.roadWidth * 0.5 + 1.05;
 
-    // 1. Low Poly Sports Stands flanking both sides of Start/Finish straightaway facing the track
-    const standOffsets = [-0.015, 0.015, 0.04];
-    for (const tOff of standOffsets) {
-      const s = this.getSampleAtProgress(tOff);
-      const yawBase = Math.atan2(-s.tangent.x, -s.tangent.z);
-      for (const side of [-1, 1]) {
-        const pos = s.position.clone().addScaledVector(s.right, side * (this.roadWidth * 0.5 + 9.5));
+    // 1. Low Poly Sports Stands flanking both sides of Start/Finish straightaway (skip on Tokyo city streets)
+    if (!isCityStreet) {
+      const standOffsets = [-0.015, 0.015, 0.04];
+      for (const tOff of standOffsets) {
+        const s = this.getSampleAtProgress(tOff);
+        const yawBase = Math.atan2(-s.tangent.x, -s.tangent.z);
+        for (const side of [-1, 1]) {
+          const pos = s.position.clone().addScaledVector(s.right, side * (this.roadWidth * 0.5 + 9.5));
+          pos.y = s.position.y - 0.1;
+          standPlacements.push({
+            position: pos,
+            rotationY: yawBase + (side > 0 ? -Math.PI / 2 : Math.PI / 2),
+            scale: 8.8,
+          });
+        }
+      }
+    }
+
+    // Extra waterfront grandstands overlooking the Swimming Pool chicane in Monaco
+    if (this.config.id === 'monaco') {
+      for (const tOff of [0.77, 0.81]) {
+        const s = this.getSampleAtProgress(tOff);
+        const yawBase = Math.atan2(-s.tangent.x, -s.tangent.z);
+        const pos = s.position.clone().addScaledVector(s.right, -(this.roadWidth * 0.5 + 9.5));
         pos.y = s.position.y - 0.1;
         standPlacements.push({
           position: pos,
-          rotationY: yawBase + (side > 0 ? -Math.PI / 2 : Math.PI / 2),
+          rotationY: yawBase + Math.PI / 2,
           scale: 8.8,
         });
       }
@@ -1420,19 +2378,38 @@ export class TrackBuilder {
       }
     }
 
-    // 4. Three way traffic lights & Stop signs safely outside guardrails
-    const urbanIndices = [80, 220, 380, 540];
-    urbanIndices.forEach((idx, n) => {
-      const s = this.samples[idx % this.sampleCount];
-      const yaw = Math.atan2(-s.tangent.x, -s.tangent.z);
-      const side = n % 2 === 0 ? 1 : -1;
-      const pos = s.position.clone().addScaledVector(s.right, side * (this.roadWidth * 0.5 + 2.4));
-      if (n % 2 === 0) {
+    // 4. Three way traffic lights & Stop signs safely on sidewalks / outside guardrails
+    if (isCityStreet) {
+      const tlIndices = [24, 95, 175, 255, 335, 415, 495, 575];
+      tlIndices.forEach((idx, n) => {
+        const s = this.samples[idx % this.sampleCount];
+        const yaw = Math.atan2(-s.tangent.x, -s.tangent.z);
+        const side = n % 2 === 0 ? 1 : -1;
+        const pos = s.position.clone().addScaledVector(s.right, side * (this.drivableHalfWidth + 1.5));
         trafficLightPlacements.push({ position: pos, rotationY: yaw, scale: 6.2 });
-      } else {
+      });
+      const stopIndices = [60, 145, 235, 375, 455, 540];
+      stopIndices.forEach((idx, n) => {
+        const s = this.samples[idx % this.sampleCount];
+        const yaw = Math.atan2(-s.tangent.x, -s.tangent.z);
+        const side = n % 2 === 0 ? -1 : 1;
+        const pos = s.position.clone().addScaledVector(s.right, side * (this.drivableHalfWidth + 1.5));
         stopSignPlacements.push({ position: pos, rotationY: yaw, scale: 3.4 });
-      }
-    });
+      });
+    } else {
+      const urbanIndices = [80, 220, 380, 540];
+      urbanIndices.forEach((idx, n) => {
+        const s = this.samples[idx % this.sampleCount];
+        const yaw = Math.atan2(-s.tangent.x, -s.tangent.z);
+        const side = n % 2 === 0 ? 1 : -1;
+        const pos = s.position.clone().addScaledVector(s.right, side * (this.roadWidth * 0.5 + 2.4));
+        if (n % 2 === 0) {
+          trafficLightPlacements.push({ position: pos, rotationY: yaw, scale: 6.2 });
+        } else {
+          stopSignPlacements.push({ position: pos, rotationY: yaw, scale: 3.4 });
+        }
+      });
+    }
 
     const lightOptions: InstancedPropOptions = {
       castShadow: false,
@@ -1474,6 +2451,7 @@ export class TrackBuilder {
 
   private async populateGlbSkyline(): Promise<void> {
     const theme = this.config.theme;
+    const isTokyo = this.config.id === 'tokyo';
     const rng = createRng(hashSeed(this.config.id + '_glb_skyline'));
     const skylineContainer = new THREE.Group();
     this.group.add(skylineContainer);
@@ -1491,24 +2469,25 @@ export class TrackBuilder {
       BUILDING_MODELS.smallBuilding,
     ];
 
+    // Pre-fetch exact XZ bounding radii per unit height so zero buildings ever clip the road
+    const unitRadii = await Promise.all(bldgPool.map((p) => getPropFootprintRadius(p)));
+    if (this.disposed) return;
+
+    const pickHeight = (radiusPerUnitH: number): number => {
+      const raw =
+        radiusPerUnitH > 0.65
+          ? 16 + rng() * 14
+          : radiusPerUnitH > 0.45
+            ? 26 + rng() * 26
+            : 42 + rng() * 50;
+      return raw * theme.buildingHeightScale;
+    };
+
     const groupedBuildings = new Map<string, PropPlacement[]>();
-    const targetCount = this.config.id === 'monaco' ? 28 : 42;
-    let placed = 0;
-    let attempts = 0;
+    const placedCircles: Array<{ x: number; z: number; r: number }> = [];
 
-    while (placed < targetCount && attempts < 220) {
-      attempts++;
-      const x = -290 + rng() * 880;
-      const z = -820 + rng() * 1120;
-      if (theme.groundIsHarbor && x < -10) continue;
-      if (this.getMinTrackClearanceXZ(x, z, 3) < theme.buildingMinClearance) continue;
-
-      const modelPath = bldgPool[placed % bldgPool.length];
-      const baseHeight = 28 + rng() * 58;
-      const targetHeight = baseHeight * theme.buildingHeightScale;
-      const yaw = (rng() - 0.5) * Math.PI * 0.5;
-      placed++;
-
+    const addBuilding = (modelIdx: number, x: number, z: number, yaw: number, height: number, radius: number) => {
+      const modelPath = bldgPool[modelIdx];
       let list = groupedBuildings.get(modelPath);
       if (!list) {
         list = [];
@@ -1517,16 +2496,260 @@ export class TrackBuilder {
       list.push({
         position: new THREE.Vector3(x, 0, z),
         rotationY: yaw,
-        scale: targetHeight,
+        scale: height,
       });
+      placedCircles.push({ x, z, r: radius });
+    };
+
+    const canPlaceBuilding = (x: number, z: number, radius: number, roadMargin: number): boolean => {
+      if (theme.groundIsHarbor && (x > 392 || z > 284)) return false;
+      // Protect Monte Carlo Casino square
+      if (this.config.id === 'monaco') {
+        const cx = x - 240;
+        const cz = z - -375;
+        const casinoClear = radius + 54;
+        if (cx * cx + cz * cz < casinoClear * casinoClear) return false;
+      }
+      // Protect KICC podium & plaza in Nairobi CBD
+      if (this.config.id === 'nairobi') {
+        const kx = x - -125;
+        const kz = z - 110;
+        const kiccClear = radius + 44;
+        if (kx * kx + kz * kz < kiccClear * kiccClear) return false;
+      }
+      // Keep Dubai buildings east of the Jumeirah beach & clear of Burj Khalifa and Dubai Frame
+      if (this.config.id === 'dubai') {
+        if (x < -434) return false;
+        const bx = x - 155;
+        const bz = z - -450;
+        const burjClear = radius + 64;
+        if (bx * bx + bz * bz < burjClear * burjClear) return false;
+        const fx = x - -40;
+        const fz = z - -900;
+        const frameClear = radius + 66;
+        if (fx * fx + fz * fz < frameClear * frameClear) return false;
+      }
+      // Check EVERY sample (step=1) for exact road clearance
+      if (this.getMinTrackClearanceXZ(x, z, 1) < this.roadWidth * 0.5 + radius + roadMargin) {
+        return false;
+      }
+      for (let i = 0; i < placedCircles.length; i++) {
+        const other = placedCircles[i];
+        const minSep = (radius + other.r) * 0.78;
+        const dx = x - other.x;
+        const dz = z - other.z;
+        if (dx * dx + dz * dz < minSep * minSep) return false;
+      }
+      return true;
+    };
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const s of this.samples) {
+      if (s.position.x < minX) minX = s.position.x;
+      if (s.position.x > maxX) maxX = s.position.x;
+      if (s.position.z < minZ) minZ = s.position.z;
+      if (s.position.z > maxZ) maxZ = s.position.z;
+    }
+
+    if (isTokyo) {
+      const maxBuildings = 240;
+      let poolCursor = 0;
+
+      // Pass 1: Dense street-frontage urban canyon lining both sides of the street
+      for (let i = 0; i < this.sampleCount && placedCircles.length < maxBuildings; i += 9) {
+        const s = this.samples[i];
+        const streetYaw = Math.atan2(-s.tangent.x, -s.tangent.z);
+        for (const side of [-1, 1]) {
+          if (placedCircles.length >= maxBuildings) break;
+          const modelIdx = poolCursor % bldgPool.length;
+          poolCursor++;
+          const height = pickHeight(unitRadii[modelIdx]);
+          const radius = unitRadii[modelIdx] * height;
+          const dist = this.roadWidth * 0.5 + radius + 6.0 + rng() * 5.0;
+          const x = s.position.x + s.right.x * side * dist;
+          const z = s.position.z + s.right.z * side * dist;
+          if (!canPlaceBuilding(x, z, radius, 5.8)) continue;
+          addBuilding(modelIdx, x, z, streetYaw + (rng() > 0.5 ? 0 : Math.PI), height, radius);
+        }
+      }
+
+      // Pass 2: Dense city-block fill inside loop interior and across the entire surrounding district
+      const gridStep = 34;
+      for (let gx = minX - 240; gx <= maxX + 240 && placedCircles.length < maxBuildings; gx += gridStep) {
+        for (let gz = minZ - 240; gz <= maxZ + 240 && placedCircles.length < maxBuildings; gz += gridStep) {
+          const modelIdx = Math.floor(rng() * bldgPool.length);
+          const height = pickHeight(unitRadii[modelIdx]);
+          const radius = unitRadii[modelIdx] * height;
+          const x = gx + (rng() - 0.5) * 14;
+          const z = gz + (rng() - 0.5) * 14;
+          if (!canPlaceBuilding(x, z, radius, 5.8)) continue;
+          const yaw = Math.floor(rng() * 4) * (Math.PI / 2);
+          addBuilding(modelIdx, x, z, yaw, height, radius);
+        }
+      }
+    } else if (this.config.id === 'nairobi') {
+      const maxBuildings = 170;
+      let poolCursor = 0;
+
+      // Pass 1: Dense Nairobi CBD & Upper Hill skyline cluster around KICC, University Way & Globe
+      for (let gx = -360; gx <= 40 && placedCircles.length < maxBuildings; gx += 34) {
+        for (let gz = -60; gz <= 320 && placedCircles.length < maxBuildings; gz += 34) {
+          const modelIdx = Math.floor(rng() * bldgPool.length);
+          const height = pickHeight(unitRadii[modelIdx]) * 1.15;
+          const radius = unitRadii[modelIdx] * height;
+          const x = gx + (rng() - 0.5) * 12;
+          const z = gz + (rng() - 0.5) * 12;
+          if (!canPlaceBuilding(x, z, radius, 7.0)) continue;
+          const yaw = Math.floor(rng() * 4) * (Math.PI / 2);
+          addBuilding(modelIdx, x, z, yaw, height, radius);
+        }
+      }
+
+      // Pass 2: Corridor buildings along Expressway, Thika Superhighway, Cabanas & Eastern Bypass
+      for (let i = 0; i < this.sampleCount && placedCircles.length < maxBuildings; i += 12) {
+        const s = this.samples[i];
+        const streetYaw = Math.atan2(-s.tangent.x, -s.tangent.z);
+        for (const side of [-1, 1]) {
+          if (placedCircles.length >= maxBuildings) break;
+          const modelIdx = poolCursor % bldgPool.length;
+          poolCursor++;
+          const height = pickHeight(unitRadii[modelIdx]);
+          const radius = unitRadii[modelIdx] * height;
+          const dist = this.roadWidth * 0.5 + radius + 8.5 + rng() * 14;
+          const x = s.position.x + s.right.x * side * dist;
+          const z = s.position.z + s.right.z * side * dist;
+          if (!canPlaceBuilding(x, z, radius, 7.5)) continue;
+          addBuilding(modelIdx, x, z, streetYaw + (rng() > 0.5 ? 0 : Math.PI), height, radius);
+        }
+      }
+
+      // Pass 3: Metro district fill across the loop interior and outskirts
+      const gridStep = 48;
+      for (let gx = minX - 200; gx <= maxX + 200 && placedCircles.length < maxBuildings; gx += gridStep) {
+        for (let gz = minZ - 200; gz <= maxZ + 200 && placedCircles.length < maxBuildings; gz += gridStep) {
+          const modelIdx = Math.floor(rng() * bldgPool.length);
+          const height = pickHeight(unitRadii[modelIdx]);
+          const radius = unitRadii[modelIdx] * height;
+          const x = gx + (rng() - 0.5) * 18;
+          const z = gz + (rng() - 0.5) * 18;
+          if (!canPlaceBuilding(x, z, radius, 8.0)) continue;
+          const yaw = (rng() - 0.5) * Math.PI * 0.5;
+          addBuilding(modelIdx, x, z, yaw, height, radius);
+        }
+      }
+    } else if (this.config.id === 'monaco') {
+      const maxBuildings = 110;
+      let poolCursor = 0;
+
+      // Pass 1: Dense Riviera buildings hugging the hillside along Sainte Devote, Beau Rivage, Casino & Rascasse
+      for (let i = 0; i < this.sampleCount && placedCircles.length < maxBuildings; i += 10) {
+        const s = this.samples[i];
+        const streetYaw = Math.atan2(-s.tangent.x, -s.tangent.z);
+        for (const side of [-1, 1]) {
+          if (placedCircles.length >= maxBuildings) break;
+          const modelIdx = poolCursor % bldgPool.length;
+          poolCursor++;
+          const height = pickHeight(unitRadii[modelIdx]);
+          const radius = unitRadii[modelIdx] * height;
+          const dist = this.roadWidth * 0.5 + radius + 7.2 + rng() * 9;
+          const x = s.position.x + s.right.x * side * dist;
+          const z = s.position.z + s.right.z * side * dist;
+          if (!canPlaceBuilding(x, z, radius, 6.5)) continue;
+          addBuilding(modelIdx, x, z, streetYaw + (rng() > 0.5 ? 0 : Math.PI), height, radius);
+        }
+      }
+
+      // Pass 2: Broader Monte Carlo hillside fill (staying strictly north/west of Port Hercule)
+      const gridStep = 40;
+      for (let gx = -380; gx <= 385 && placedCircles.length < maxBuildings; gx += gridStep) {
+        for (let gz = -480; gz <= 275 && placedCircles.length < maxBuildings; gz += gridStep) {
+          const modelIdx = Math.floor(rng() * bldgPool.length);
+          const height = pickHeight(unitRadii[modelIdx]);
+          const radius = unitRadii[modelIdx] * height;
+          const x = gx + (rng() - 0.5) * 14;
+          const z = gz + (rng() - 0.5) * 14;
+          if (!canPlaceBuilding(x, z, radius, 6.5)) continue;
+          const yaw = Math.floor(rng() * 4) * (Math.PI / 2);
+          addBuilding(modelIdx, x, z, yaw, height, radius);
+        }
+      }
+    } else if (this.config.id === 'dubai') {
+      const maxBuildings = 180;
+      const pickDubaiModel = (): number =>
+        rng() < 0.75 ? Math.floor(rng() * 5) : 5 + Math.floor(rng() * (bldgPool.length - 5));
+
+      // Pass 1: Dense super-tall skyscraper canyon along Sheikh Zayed Road and Dubai Marina
+      for (let i = 0; i < this.sampleCount && placedCircles.length < maxBuildings; i += 10) {
+        const s = this.samples[i];
+        const streetYaw = Math.atan2(-s.tangent.x, -s.tangent.z);
+        for (const side of [-1, 1]) {
+          if (placedCircles.length >= maxBuildings) break;
+          const modelIdx = pickDubaiModel();
+          const height = pickHeight(unitRadii[modelIdx]);
+          const radius = unitRadii[modelIdx] * height;
+          const dist = this.roadWidth * 0.5 + radius + 9.0 + rng() * 14;
+          const x = s.position.x + s.right.x * side * dist;
+          const z = s.position.z + s.right.z * side * dist;
+          if (!canPlaceBuilding(x, z, radius, 8.5)) continue;
+          addBuilding(modelIdx, x, z, streetYaw + (rng() > 0.5 ? 0 : Math.PI), height, radius);
+        }
+      }
+
+      // Pass 2: Dense Downtown Dubai cluster around Burj Khalifa
+      for (let gx = 45; gx <= 360 && placedCircles.length < maxBuildings; gx += 38) {
+        for (let gz = -680; gz <= -140 && placedCircles.length < maxBuildings; gz += 38) {
+          const modelIdx = pickDubaiModel();
+          const height = pickHeight(unitRadii[modelIdx]) * 1.18;
+          const radius = unitRadii[modelIdx] * height;
+          const x = gx + (rng() - 0.5) * 14;
+          const z = gz + (rng() - 0.5) * 14;
+          if (!canPlaceBuilding(x, z, radius, 8.5)) continue;
+          const yaw = Math.floor(rng() * 4) * (Math.PI / 2);
+          addBuilding(modelIdx, x, z, yaw, height, radius);
+        }
+      }
+
+      // Pass 3: Broader Marina & urban skyline fill
+      for (let gx = -420; gx <= 360 && placedCircles.length < maxBuildings; gx += 46) {
+        for (let gz = -840; gz <= 420 && placedCircles.length < maxBuildings; gz += 46) {
+          const modelIdx = pickDubaiModel();
+          const height = pickHeight(unitRadii[modelIdx]);
+          const radius = unitRadii[modelIdx] * height;
+          const x = gx + (rng() - 0.5) * 16;
+          const z = gz + (rng() - 0.5) * 16;
+          if (!canPlaceBuilding(x, z, radius, 8.5)) continue;
+          const yaw = Math.floor(rng() * 4) * (Math.PI / 2);
+          addBuilding(modelIdx, x, z, yaw, height, radius);
+        }
+      }
+    } else {
+      const targetCount = 42;
+      const spanX = maxX - minX + 440;
+      const spanZ = maxZ - minZ + 440;
+      let attempts = 0;
+
+      while (placedCircles.length < targetCount && attempts < 450) {
+        attempts++;
+        const x = minX - 220 + rng() * spanX;
+        const z = minZ - 220 + rng() * spanZ;
+        const modelIdx = placedCircles.length % bldgPool.length;
+        const height = pickHeight(unitRadii[modelIdx]);
+        const radius = unitRadii[modelIdx] * height;
+        if (!canPlaceBuilding(x, z, radius, 7.5)) continue;
+        const yaw = (rng() - 0.5) * Math.PI * 0.5;
+        addBuilding(modelIdx, x, z, yaw, height, radius);
+      }
     }
 
     const buildingOptions: InstancedPropOptions = {
       castShadow: false,
       receiveShadow: true,
-      tintColor: theme.buildingTint,
-      tintStrength: this.config.id === 'tokyo' ? 0.5 : 0.2,
-      emissiveColor: theme.buildingEmissive,
+      tintColor: theme.buildingTint ? theme.buildingTint : undefined,
+      tintStrength: theme.buildingTint ? 0.2 : 0,
+      emissiveColor: theme.buildingEmissiveIntensity > 0 ? theme.buildingEmissive : undefined,
       emissiveIntensity: theme.buildingEmissiveIntensity,
     };
 
@@ -1543,10 +2766,16 @@ export class TrackBuilder {
     // Place construction cranes in Nairobi and Dubai skylines
     if (theme.includeCrane) {
       const cranePlacements: PropPlacement[] = [];
-      const craneCoords: Array<[number, number]> = [
-        [-78, -320],
-        [490, -240],
-      ];
+      const craneCoords: Array<[number, number]> =
+        this.config.id === 'nairobi'
+          ? [
+              [-175, 290],
+              [105, -245],
+            ]
+          : [
+              [110, -230],
+              [-195, -560],
+            ];
       for (const [cx, cz] of craneCoords) {
         if (this.getMinTrackClearanceXZ(cx, cz, 3) < 28) continue;
         cranePlacements.push({
@@ -1572,6 +2801,7 @@ export class TrackBuilder {
   }
 
   private async populateGlbTrees(): Promise<void> {
+    if (this.config.id === 'dubai') return;
     const theme = this.config.theme;
     const rng = createRng(hashSeed(this.config.id + '_glb_trees'));
     const treeContainer = new THREE.Group();
@@ -1585,10 +2815,17 @@ export class TrackBuilder {
     ];
 
     const groupedTrees = new Map<string, PropPlacement[]>();
-    const step = this.config.id === 'nairobi' ? 8 : this.config.id === 'monaco' ? 10 : 18;
-    const density = this.config.id === 'nairobi' ? 0.68 : this.config.id === 'monaco' ? 0.56 : 0.34;
+    const step = this.config.id === 'nairobi' ? 8 : this.config.id === 'monaco' ? 10 : 22;
+    const density = this.config.id === 'nairobi' ? 0.68 : this.config.id === 'monaco' ? 0.56 : 0.28;
     let countPlaced = 0;
-    const maxTrees = this.config.id === 'nairobi' ? 56 : this.config.id === 'monaco' ? 40 : 28;
+    const maxTrees =
+      this.config.id === 'nairobi'
+        ? 56
+        : this.config.id === 'monaco'
+          ? 40
+          : this.config.id === 'tokyo'
+            ? 18
+            : 28;
 
     for (let i = 0; i < this.sampleCount && countPlaced < maxTrees; i += step) {
       const s = this.samples[i];
@@ -1601,7 +2838,7 @@ export class TrackBuilder {
         const dist = 16 + rng() * 44;
         const tx = s.position.x + s.right.x * side * dist + (rng() - 0.5) * 9;
         const tz = s.position.z + s.right.z * side * dist + (rng() - 0.5) * 9;
-        if (theme.groundIsHarbor && tx < -10) continue;
+        if (theme.groundIsHarbor && (tx > 392 || tz > 284)) continue;
         if (this.getMinTrackClearanceXZ(tx, tz, 3) < 15.0) continue;
 
         const modelPath = treePool[countPlaced % treePool.length];
@@ -1625,8 +2862,6 @@ export class TrackBuilder {
     const treeOptions: InstancedPropOptions = {
       castShadow: false,
       receiveShadow: true,
-      tintColor: this.config.id === 'tokyo' ? '#1e293b' : undefined,
-      tintStrength: this.config.id === 'tokyo' ? 0.45 : 0,
     };
 
     const batches = Array.from(groupedTrees.entries()).map(([modelPath, placements]) => ({

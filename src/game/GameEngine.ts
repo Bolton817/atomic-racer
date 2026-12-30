@@ -4,6 +4,7 @@ import { getTrackById } from '../data/trackCatalog';
 import type {
   CameraMode,
   CarSpecs,
+  CelebrationTier,
   GraphicsQuality,
   MinimapData,
   RaceMode,
@@ -27,6 +28,7 @@ import { RaceManager } from './RaceManager';
 import type { SaveManager } from './SaveManager';
 import type { SoundManager } from './SoundManager';
 import { clearPropCache } from './PropLoader';
+import { SteeringWheelOverlay, type WheelOverlayState } from './SteeringWheelOverlay';
 import { TrackBuilder } from './TrackBuilder';
 import { getEffectiveSpecs } from './UpgradeSystem';
 import { VehiclePhysics } from './VehiclePhysics';
@@ -35,11 +37,22 @@ const FIXED_DT = 1 / 60;
 const MAX_FRAME_DT = 0.05;
 const BASE_FOV = 62;
 const NITRO_FOV = 76;
-const AI_COLORS = ['#38bdf8', '#f59e0b', '#a855f7'];
+const AI_OPPONENT_COUNT = 8;
+const AI_COLORS = [
+  '#38bdf8',
+  '#f59e0b',
+  '#a855f7',
+  '#22c55e',
+  '#f43f5e',
+  '#14b8a6',
+  '#eab308',
+  '#fb923c',
+];
 
 export interface FrameState {
   telemetry: VehicleTelemetry;
   race: RaceSnapshot;
+  rendered: boolean;
 }
 
 interface CollisionBody {
@@ -64,6 +77,7 @@ export class GameEngine {
   private readonly haptics: HapticsManager;
   private readonly effects: EffectsManager;
   private readonly ghostManager: GhostManager;
+  private readonly steeringWheelOverlay = new SteeringWheelOverlay();
 
   private graphicsQuality: GraphicsQuality = 'medium';
   private lastGearForHaptics = 1;
@@ -92,6 +106,11 @@ export class GameEngine {
   private accumulator = 0;
   private paused = false;
   private finishedCoastSettled = false;
+  private finishCelebrationTimer = 0;
+  private finishCelebrationTriggered = false;
+  private finishSecondBurstFired = false;
+  private finishTier: CelebrationTier = 'finish';
+  private finishHapticTimer: number | null = null;
   private currentFov = BASE_FOV;
   private shakeClock = 0;
   private lastCountdownBeepValue = -1;
@@ -259,8 +278,8 @@ export class GameEngine {
       }
     }
 
-    // Solo Time Trial places player at P1 slot; Race places player at P4 (back of 2x2 grid)
-    const playerPose = this.track.getGridPose(isTT ? 0 : 3);
+    // Solo Time Trial places player at P1 slot; Race places player at the back of the grid (P9)
+    const playerPose = this.track.getGridPose(isTT ? 0 : this.aiRacers.length);
     this.physics.resetToPose(playerPose);
     const initial = this.physics.getTelemetry();
     this.playerVisual.update(initial, FIXED_DT);
@@ -274,6 +293,14 @@ export class GameEngine {
     this.accumulator = 0;
     this.playerLastSampleIndex = -1;
     this.finishedCoastSettled = false;
+    this.finishCelebrationTimer = 0;
+    this.finishCelebrationTriggered = false;
+    this.finishSecondBurstFired = false;
+    this.finishTier = 'finish';
+    if (this.finishHapticTimer !== null) {
+      window.clearTimeout(this.finishHapticTimer);
+      this.finishHapticTimer = null;
+    }
     this.lastCountdownBeepValue = -1;
     this.lastGoBeepPlayed = false;
     this.lastGearForHaptics = 1;
@@ -298,6 +325,10 @@ export class GameEngine {
     }
   }
 
+  public renderWheelOverlay(state: WheelOverlayState): void {
+    this.steeringWheelOverlay.render(this.renderer, state);
+  }
+
   public tick(frameDt: number): FrameState {
     const clampedDt = Math.min(Math.max(frameDt, 0), MAX_FRAME_DT);
     const isTT = this.raceMode === 'time_trial';
@@ -308,6 +339,7 @@ export class GameEngine {
       return {
         telemetry: this.physics.getTelemetry(),
         race: this.raceManager.getSnapshot(),
+        rendered: false,
       };
     }
 
@@ -322,7 +354,7 @@ export class GameEngine {
         const rawInput = this.input.update(FIXED_DT);
         throttleActive = !finished && rawInput.throttle > 0.05;
         const stepInput = finished
-          ? { steer: 0, throttle: 0, brake: 0.35, nitro: false }
+          ? this.computeFinishCruiseInput(this.physics.getTelemetry())
           : rawInput;
 
         const prevImpact = this.physics.getTelemetry().wallImpactIntensity;
@@ -437,9 +469,49 @@ export class GameEngine {
 
       const telemetry = this.physics.getTelemetry();
       const race = this.raceManager.getSnapshot();
+      const isFinished = race.state === 'FINISHED';
 
-      // Hide player car mesh in BUMPER view to prevent near-plane clipping
-      this.playerVisual.root.visible = cameraMode !== 'bumper';
+      // Trigger celebratory finish sequence on the exact transition frame
+      if (isFinished && race.result && !this.finishCelebrationTriggered) {
+        this.finishCelebrationTriggered = true;
+        this.finishCelebrationTimer = 0;
+        this.finishSecondBurstFired = false;
+        const res = race.result;
+        if (
+          (res.raceMode === 'race' && res.finalPosition === 1) ||
+          (res.raceMode === 'time_trial' && res.isNewRecord)
+        ) {
+          this.finishTier = 'gold';
+        } else if (res.raceMode === 'race' && res.finalPosition <= 3) {
+          this.finishTier = 'podium';
+        } else {
+          this.finishTier = 'finish';
+        }
+        this.sound.playFinishFanfare(this.finishTier);
+        this.effects.triggerCelebrationBurst(telemetry.position, this.finishTier);
+        this.haptics.impactMedium();
+        if (this.finishTier === 'gold') {
+          this.finishHapticTimer = window.setTimeout(() => {
+            this.finishHapticTimer = null;
+            this.haptics.impactLight();
+          }, 220);
+        }
+      }
+
+      if (isFinished) {
+        this.finishCelebrationTimer += clampedDt;
+        if (
+          !this.finishSecondBurstFired &&
+          (this.finishTier === 'gold' || this.finishTier === 'podium') &&
+          this.finishCelebrationTimer >= 0.75
+        ) {
+          this.finishSecondBurstFired = true;
+          this.effects.triggerCelebrationBurst(telemetry.position, this.finishTier);
+        }
+      }
+
+      // Always show the car during the finish celebration (even if player raced in bumper view)
+      this.playerVisual.root.visible = isFinished || cameraMode !== 'bumper';
       this.playerVisual.update(telemetry, clampedDt);
 
       if (!isTT) {
@@ -457,30 +529,31 @@ export class GameEngine {
         this.effects.update(telemetry, clampedDt);
       }
 
-      this.sound.updateRaceAudio(
-        telemetry,
-        race.state,
-        this.paused,
-        this.currentTurboLevel,
-        throttleActive,
-        clampedDt
-      );
+      if (isFinished && this.finishCelebrationTimer > 3.0) {
+        this.sound.silenceContinuous();
+      } else {
+        this.sound.updateRaceAudio(
+          telemetry,
+          race.state,
+          this.paused,
+          this.currentTurboLevel,
+          throttleActive,
+          clampedDt
+        );
+      }
 
-      this.updateCamera(telemetry, cameraMode, clampedDt);
+      this.updateCamera(telemetry, cameraMode, clampedDt, isFinished);
       this.updateShadowTarget(telemetry.position);
       this.renderer.render(this.scene, this.camera);
 
-      if (race.state === 'FINISHED' && telemetry.speedKmh <= 1.0) {
-        this.finishedCoastSettled = true;
-        this.sound.silenceContinuous();
-      }
-      return { telemetry, race };
+      return { telemetry, race, rendered: true };
     }
 
     this.sound.silenceContinuous();
     return {
       telemetry: this.physics.getTelemetry(),
       race: this.raceManager.getSnapshot(),
+      rendered: false,
     };
   }
 
@@ -559,9 +632,8 @@ export class GameEngine {
     }
     this.aiRacers.length = 0;
 
-    const opponentSelections = selectOpponentCars(playerCarId, 3);
-    const skillProfiles = [1.01, 0.98, 0.95];
-    const laneOffsets = [-2.8, 2.8, -2.8];
+    const opponentSelections = selectOpponentCars(playerCarId, AI_OPPONENT_COUNT);
+    const skillProfiles = [1.03, 1.01, 0.995, 0.98, 0.965, 0.95, 0.935, 0.92];
 
     for (let i = 0; i < opponentSelections.length; i++) {
       const sel = opponentSelections[i];
@@ -573,7 +645,7 @@ export class GameEngine {
         track: this.track,
         skillMultiplier: skillProfiles[i % skillProfiles.length],
         referenceMaxSpeedKmh,
-        preferredLaneOffset: laneOffsets[i % laneOffsets.length],
+        preferredLaneOffset: i % 2 === 0 ? -2.6 : 2.6,
       });
       this.aiRacers.push(ai);
       this.scene.add(ai.visual.root);
@@ -731,7 +803,64 @@ export class GameEngine {
     this.camera.lookAt(this.camLookAt);
   }
 
-  private updateCamera(telemetry: VehicleTelemetry, mode: CameraMode, dt: number): void {
+  private computeFinishCruiseInput(telemetry: VehicleTelemetry) {
+    // Smoothly steer toward the track centerline ~20m ahead and cruise around ~48 km/h
+    const trackLen = Math.max(this.track.getTrackLength(), 1);
+    const lookaheadT = (telemetry.trackProgress + 20 / trackLen) % 1;
+    const sample = this.track.getSampleAtProgress(lookaheadT);
+    const toX = sample.position.x - telemetry.position.x;
+    const toZ = sample.position.z - telemetry.position.z;
+    const desiredHeading = Math.atan2(-toX, -toZ);
+    let diff = desiredHeading - telemetry.heading;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+
+    const steer = THREE.MathUtils.clamp(-diff * 1.9, -0.7, 0.7);
+    const speedKmh = telemetry.speedKmh;
+    const throttle = speedKmh < 44 ? 0.28 : speedKmh > 56 ? 0 : 0.08;
+    const brake = speedKmh > 56 ? 0.22 : 0;
+    return { steer, throttle, brake, nitro: false };
+  }
+
+  private updateCamera(
+    telemetry: VehicleTelemetry,
+    mode: CameraMode,
+    dt: number,
+    isFinished = false
+  ): void {
+    if (isFinished) {
+      // Heroic sweeping victory orbit around the slow-cruising car
+      const orbitAngle =
+        telemetry.heading + Math.PI * 0.15 + this.finishCelebrationTimer * 0.55;
+      const dist = 7.2;
+      const height = 2.35;
+      this.desiredCamPos.set(
+        telemetry.position.x + Math.sin(orbitAngle) * dist,
+        telemetry.position.y + height,
+        telemetry.position.z + Math.cos(orbitAngle) * dist
+      );
+      const posLerp = 1 - Math.exp(-3.4 * dt);
+      this.camPosition.lerp(this.desiredCamPos, posLerp);
+
+      this.desiredLookAt.set(
+        telemetry.position.x,
+        telemetry.position.y + 1.05,
+        telemetry.position.z
+      );
+      const lookLerp = 1 - Math.exp(-5.0 * dt);
+      this.camLookAt.lerp(this.desiredLookAt, lookLerp);
+
+      this.camera.position.copy(this.camPosition);
+      this.camera.lookAt(this.camLookAt);
+
+      this.currentFov = THREE.MathUtils.lerp(this.currentFov, 56, 1 - Math.exp(-3.0 * dt));
+      if (Math.abs(this.camera.fov - this.currentFov) > 0.02) {
+        this.camera.fov = this.currentFov;
+        this.camera.updateProjectionMatrix();
+      }
+      return;
+    }
+
     const fwdX = -Math.sin(telemetry.heading);
     const fwdZ = -Math.cos(telemetry.heading);
     const speedRatio = THREE.MathUtils.clamp(telemetry.speedKmh / 240, 0, 1.3);
@@ -823,11 +952,16 @@ export class GameEngine {
   }
 
   public dispose(): void {
+    if (this.finishHapticTimer !== null) {
+      window.clearTimeout(this.finishHapticTimer);
+      this.finishHapticTimer = null;
+    }
     this.effects.dispose();
     this.ghostManager.dispose();
     this.track.dispose();
     clearPropCache();
     this.playerVisual.dispose();
+    this.steeringWheelOverlay.dispose();
     for (const ai of this.aiRacers) {
       ai.dispose();
     }

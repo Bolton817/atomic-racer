@@ -202,6 +202,7 @@ function bootstrap(): void {
       garageScene.resize(window.innerWidth, window.innerHeight);
     } else if (engine) {
       engine.resize(window.innerWidth, window.innerHeight);
+      hud?.invalidateWheelRect();
     }
   };
   window.addEventListener('resize', handleResize);
@@ -233,6 +234,9 @@ function bootstrap(): void {
     } else if (engine && hud) {
       const frame = engine.tick(dt);
       hud.update(frame.telemetry, frame.race, dt);
+      if (frame.rendered) {
+        engine.renderWheelOverlay(hud.getWheelOverlayState());
+      }
     }
 
     rafId = window.requestAnimationFrame(loop);

@@ -63,6 +63,7 @@ interface NormalizedMeshPart {
 interface NormalizedPropPrototype {
   scene: THREE.Group;
   parts: NormalizedMeshPart[];
+  footprintRadiusXZ: number;
 }
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
@@ -128,7 +129,8 @@ function normalizePrototypeScene(rawScene: THREE.Group): NormalizedPropPrototype
     });
   });
 
-  return { scene: orient, parts };
+  const footprintRadiusXZ = Math.hypot(rawSize.x * 0.5, rawSize.z * 0.5) * unitScale;
+  return { scene: orient, parts, footprintRadiusXZ };
 }
 
 function fetchNormalizedPrototype(modelPath: string): Promise<NormalizedPropPrototype> {
@@ -252,6 +254,15 @@ export async function createInstancedPropGroup(
   } catch (err) {
     console.warn(`[PropLoader] Failed to create instanced batch for "${modelPath}":`, err);
     return null;
+  }
+}
+
+export async function getPropFootprintRadius(modelPath: string): Promise<number> {
+  try {
+    const proto = await fetchNormalizedPrototype(modelPath);
+    return proto.footprintRadiusXZ;
+  } catch {
+    return 0.6;
   }
 }
 

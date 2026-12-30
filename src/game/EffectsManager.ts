@@ -1,11 +1,16 @@
 import * as THREE from 'three';
-import type { VehicleTelemetry } from '../types/game';
+import type { CelebrationTier, VehicleTelemetry } from '../types/game';
 
 const MAX_SKID_QUADS = 240;
 const SKID_HALF_WIDTH = 0.16;
 const WHEEL_TRACK_HALF = 0.82;
 const REAR_AXLE_OFFSET = 1.32;
 const SMOKE_POOL_SIZE = 52;
+const CELEBRATION_POOL_SIZE = 72;
+
+const GOLD_PALETTE = ['#fbbf24', '#f59e0b', '#38bdf8', '#f43f5e', '#34d399', '#fef08a'];
+const PODIUM_PALETTE = ['#38bdf8', '#fbbf24', '#f8fafc', '#a78bfa'];
+const FINISH_PALETTE = ['#f8fafc', '#7dd3fc', '#cbd5e1'];
 
 interface SmokeParticle {
   sprite: THREE.Sprite;
@@ -13,6 +18,15 @@ interface SmokeParticle {
   vel: THREE.Vector3;
   life: number;
   maxLife: number;
+}
+
+interface CelebrationParticle {
+  sprite: THREE.Sprite;
+  material: THREE.SpriteMaterial;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  baseScale: number;
 }
 
 export class EffectsManager {
@@ -38,6 +52,10 @@ export class EffectsManager {
   private readonly smokePool: SmokeParticle[] = [];
   private smokeEmitTimer = 0;
   private smokeEnabled = true;
+
+  // Pre-allocated celebration spark/confetti pool
+  private readonly celebrationTexture: THREE.CanvasTexture;
+  private readonly celebrationPool: CelebrationParticle[] = [];
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -96,6 +114,82 @@ export class EffectsManager {
         life: 0,
         maxLife: 0.6,
       });
+    }
+
+    // 3. Celebration sparks/confetti sprite pool (always enabled, even on LOW quality)
+    this.celebrationTexture = this.createSparkTexture();
+    for (let i = 0; i < CELEBRATION_POOL_SIZE; i++) {
+      const material = new THREE.SpriteMaterial({
+        map: this.celebrationTexture,
+        color: '#fbbf24',
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(material);
+      sprite.visible = false;
+      this.scene.add(sprite);
+      this.celebrationPool.push({
+        sprite,
+        material,
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 1.4,
+        baseScale: 0.55,
+      });
+    }
+  }
+
+  public triggerCelebrationBurst(origin: THREE.Vector3, tier: CelebrationTier): void {
+    const palette =
+      tier === 'gold' ? GOLD_PALETTE : tier === 'podium' ? PODIUM_PALETTE : FINISH_PALETTE;
+    const totalToSpawn = tier === 'gold' ? 48 : tier === 'podium' ? 34 : 18;
+    let spawned = 0;
+
+    // Side fountain bursts + overhead firework burst for gold
+    for (let i = 0; i < this.celebrationPool.length && spawned < totalToSpawn; i++) {
+      const p = this.celebrationPool[i];
+      if (p.life > 0) continue;
+
+      const isAerial = tier === 'gold' && spawned >= 28;
+      const side = spawned % 2 === 0 ? -1 : 1;
+      const color = palette[spawned % palette.length];
+      p.material.color.set(color);
+      p.life = (isAerial ? 1.5 : 1.25) + Math.random() * 0.55;
+      p.maxLife = p.life;
+      p.baseScale = isAerial ? 0.68 + Math.random() * 0.42 : 0.42 + Math.random() * 0.34;
+      p.sprite.visible = true;
+      p.sprite.scale.set(p.baseScale, p.baseScale, 1);
+      p.material.opacity = 1;
+
+      if (isAerial) {
+        const theta = Math.random() * Math.PI * 2;
+        const phi = Math.random() * Math.PI * 0.72;
+        const speed = 5.5 + Math.random() * 6.5;
+        p.sprite.position.set(
+          origin.x + (Math.random() - 0.5) * 3.0,
+          origin.y + 5.5 + Math.random() * 1.4,
+          origin.z + (Math.random() - 0.5) * 3.0
+        );
+        p.vel.set(
+          Math.sin(phi) * Math.cos(theta) * speed,
+          Math.cos(phi) * speed * 0.85 + 2.2,
+          Math.sin(phi) * Math.sin(theta) * speed
+        );
+      } else {
+        p.sprite.position.set(
+          origin.x + side * (1.8 + Math.random() * 1.6),
+          origin.y + 0.6 + Math.random() * 0.7,
+          origin.z + (Math.random() - 0.5) * 2.2
+        );
+        p.vel.set(
+          side * (2.6 + Math.random() * 3.8) + (Math.random() - 0.5) * 2.2,
+          6.8 + Math.random() * 5.2,
+          (Math.random() - 0.5) * 4.5
+        );
+      }
+      spawned++;
     }
   }
 
@@ -178,6 +272,25 @@ export class EffectsManager {
       this.hasPrevMark = false;
     }
 
+    // Always update celebration sparks/confetti regardless of smoke setting
+    for (let i = 0; i < this.celebrationPool.length; i++) {
+      const p = this.celebrationPool[i];
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.sprite.visible = false;
+        p.material.opacity = 0;
+        continue;
+      }
+      const progress = 1 - p.life / p.maxLife;
+      p.vel.y -= 7.8 * dt;
+      p.vel.multiplyScalar(Math.exp(-1.15 * dt));
+      p.sprite.position.addScaledVector(p.vel, dt);
+      const scale = p.baseScale * (1.0 - progress * 0.45);
+      p.sprite.scale.set(scale, scale, 1);
+      p.material.opacity = Math.max(0, 1 - progress * progress);
+    }
+
     // Smoke emission during drifts (skipped on LOW graphics preset)
     if (!this.smokeEnabled) return;
     this.smokeEmitTimer = Math.max(0, this.smokeEmitTimer - dt);
@@ -217,6 +330,12 @@ export class EffectsManager {
       this.smokePool[i].sprite.visible = false;
       this.smokePool[i].material.opacity = 0;
     }
+
+    for (let i = 0; i < this.celebrationPool.length; i++) {
+      this.celebrationPool[i].life = 0;
+      this.celebrationPool[i].sprite.visible = false;
+      this.celebrationPool[i].material.opacity = 0;
+    }
   }
 
   public dispose(): void {
@@ -228,6 +347,11 @@ export class EffectsManager {
       p.material.dispose();
     }
     this.smokeTexture.dispose();
+    for (const p of this.celebrationPool) {
+      this.scene.remove(p.sprite);
+      p.material.dispose();
+    }
+    this.celebrationTexture.dispose();
   }
 
   private writeSkidQuad(
@@ -291,6 +415,21 @@ export class EffectsManager {
     grad.addColorStop(0, 'rgba(241,245,249,0.9)');
     grad.addColorStop(0.5, 'rgba(203,213,225,0.45)');
     grad.addColorStop(1, 'rgba(203,213,225,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(canvas);
+  }
+
+  private createSparkTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255,255,255,1.0)');
+    grad.addColorStop(0.32, 'rgba(255,255,255,0.85)');
+    grad.addColorStop(0.7, 'rgba(255,255,255,0.22)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 64, 64);
     return new THREE.CanvasTexture(canvas);

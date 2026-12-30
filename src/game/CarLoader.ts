@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type {
   CarDefinition,
   PaintSwatch,
+  ProceduralWheelSpec,
   UnderglowSwatch,
   VehicleVisualState,
 } from '../types/game';
@@ -42,7 +43,7 @@ interface SparkParticle {
   maxLife: number;
 }
 
-const MAX_CACHED_CARS = 6;
+const MAX_CACHED_CARS = 14;
 
 interface CarCacheEntry {
   url: string;
@@ -299,6 +300,43 @@ export function applyCarPaint(root: THREE.Object3D, hexColor: string): void {
   });
 }
 
+function computePreciseBox3(root: THREE.Object3D): THREE.Box3 {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  const v = new THREE.Vector3();
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    const pos = obj.geometry.attributes?.position;
+    if (!pos) return;
+    const mat = obj.matrixWorld;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(mat);
+      box.expandByPoint(v);
+    }
+  });
+
+  return box;
+}
+
+function stripPlatformMeshes(root: THREE.Object3D, maxYThreshold: number): void {
+  root.updateMatrixWorld(true);
+  const meshBox = new THREE.Box3();
+  const toRemove: THREE.Object3D[] = [];
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    meshBox.setFromObject(obj);
+    if (!meshBox.isEmpty() && meshBox.max.y < maxYThreshold) {
+      toRemove.push(obj);
+    }
+  });
+
+  for (const mesh of toRemove) {
+    mesh.parent?.remove(mesh);
+  }
+}
+
 export async function createGhostCarRig(carDef: CarDefinition): Promise<THREE.Group | null> {
   let acquired = false;
   try {
@@ -310,6 +348,9 @@ export async function createGhostCarRig(carDef: CarDefinition): Promise<THREE.Gr
       cachedScene = await acquireCarSceneAsync(carDef.modelPath);
     }
     const cloned = cachedScene.clone(true);
+    if (carDef.stripMeshesMaxYBelow !== undefined) {
+      stripPlatformMeshes(cloned, carDef.stripMeshesMaxYBelow);
+    }
 
     const root = new THREE.Group();
     const orientGroup = new THREE.Group();
@@ -317,13 +358,13 @@ export async function createGhostCarRig(carDef: CarDefinition): Promise<THREE.Gr
     orientGroup.rotation.y = carDef.rotationOffsetY ?? 0;
     orientGroup.updateMatrixWorld(true);
 
-    const rawBox = new THREE.Box3().setFromObject(orientGroup);
+    const rawBox = computePreciseBox3(orientGroup);
     const rawSize = rawBox.getSize(new THREE.Vector3());
     const scale = TARGET_LENGTH_UNITS / Math.max(rawSize.x, rawSize.z, 0.001);
     orientGroup.scale.setScalar(scale);
     orientGroup.updateMatrixWorld(true);
 
-    const scaledBox = new THREE.Box3().setFromObject(orientGroup);
+    const scaledBox = computePreciseBox3(orientGroup);
     const center = scaledBox.getCenter(new THREE.Vector3());
     orientGroup.position.x -= center.x;
     orientGroup.position.z -= center.z;
@@ -428,10 +469,13 @@ export class CarVisual {
       this.mountGlbScene(cachedScene, carDef, options.tintHex);
       this.ready = Promise.resolve();
     } else {
-      this.fallbackCar = new CarModel();
-      this.root.add(this.fallbackCar.root);
+      // Do NOT flash the red procedural CarModel while GLB is loading; only fall back on load failure
       this.ready = this.attachGlb(carDef, options.tintHex);
     }
+  }
+
+  public isReady(): boolean {
+    return this.glbLoaded || this.fallbackCar !== null;
   }
 
   public getChassisPitch(): number {
@@ -512,22 +556,29 @@ export class CarVisual {
     tintHex?: string
   ): void {
     const cloned = cachedScene.clone(true);
+    if (carDef.stripMeshesMaxYBelow !== undefined) {
+      stripPlatformMeshes(cloned, carDef.stripMeshesMaxYBelow);
+    }
+
     const orientGroup = new THREE.Group();
     orientGroup.add(cloned);
     orientGroup.rotation.y = carDef.rotationOffsetY ?? 0;
     orientGroup.updateMatrixWorld(true);
 
-    const rawBox = new THREE.Box3().setFromObject(orientGroup);
+    const rawBox = computePreciseBox3(orientGroup);
     const rawSize = rawBox.getSize(new THREE.Vector3());
     const uniformScale = TARGET_LENGTH_UNITS / Math.max(rawSize.x, rawSize.z, 0.001);
     orientGroup.scale.setScalar(uniformScale);
     orientGroup.updateMatrixWorld(true);
 
-    const scaledBox = new THREE.Box3().setFromObject(orientGroup);
+    const scaledBox = computePreciseBox3(orientGroup);
     const center = scaledBox.getCenter(new THREE.Vector3());
     orientGroup.position.x -= center.x;
     orientGroup.position.z -= center.z;
     orientGroup.position.y -= scaledBox.min.y;
+    if (carDef.proceduralWheels) {
+      orientGroup.position.y += carDef.proceduralWheels.bodyLiftY;
+    }
     orientGroup.updateMatrixWorld(true);
 
     const tintColor = tintHex ? new THREE.Color(tintHex) : null;
@@ -550,6 +601,11 @@ export class CarVisual {
     this.chassisGroup.updateMatrixWorld(true);
     this.glbRoot = cloned;
 
+    if (carDef.proceduralWheels) {
+      this.attachProceduralWheels(carDef.proceduralWheels);
+      this.chassisGroup.updateMatrixWorld(true);
+    }
+
     const finalBox = new THREE.Box3().setFromObject(this.chassisGroup);
     const finalSize = finalBox.getSize(new THREE.Vector3());
 
@@ -562,7 +618,9 @@ export class CarVisual {
       );
     }
 
-    this.setupWheels(cloned, finalSize);
+    if (!carDef.proceduralWheels) {
+      this.setupWheels(cloned, finalSize, carDef.wheelMeshNames);
+    }
 
     if (this.currentPaintHex && this.currentPaintHex !== 'stock') {
       applyCarPaint(cloned, this.currentPaintHex);
@@ -589,6 +647,10 @@ export class CarVisual {
     } catch (err) {
       this.acquiredModelPath = null;
       if (!this.disposed) {
+        if (!this.fallbackCar) {
+          this.fallbackCar = new CarModel();
+          this.root.add(this.fallbackCar.root);
+        }
         console.warn(
           `[CarLoader] Failed to load GLB "${carDef.name}" (${carDef.modelPath}), using procedural fallback.`,
           err
@@ -606,13 +668,127 @@ export class CarVisual {
     return cloned;
   }
 
-  private setupWheels(clonedRoot: THREE.Object3D, carSize: THREE.Vector3): void {
+  private attachProceduralWheels(spec: ProceduralWheelSpec): void {
+    const tireMat = new THREE.MeshStandardMaterial({
+      color: '#111318',
+      roughness: 0.9,
+      metalness: 0.08,
+    });
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: '#cbd5e1',
+      roughness: 0.28,
+      metalness: 0.85,
+    });
+    const darkMetalMat = new THREE.MeshStandardMaterial({
+      color: '#334155',
+      roughness: 0.4,
+      metalness: 0.72,
+    });
+    const caliperMat = new THREE.MeshStandardMaterial({
+      color: '#ef4444',
+      roughness: 0.35,
+      metalness: 0.5,
+    });
+    this.extraDisposables.push(tireMat, rimMat, darkMetalMat, caliperMat);
+
+    const buildWheel = (
+      x: number,
+      z: number,
+      radius: number,
+      width: number,
+      isFront: boolean
+    ) => {
+      const steerPivot = new THREE.Group();
+      steerPivot.name = `procedural_wheel_steer_${isFront ? 'f' : 'r'}_${x < 0 ? 'l' : 'r'}`;
+      steerPivot.position.set(x, radius, z);
+      this.chassisGroup.add(steerPivot);
+
+      const spinPivot = new THREE.Group();
+      spinPivot.name = `procedural_wheel_spin_${isFront ? 'f' : 'r'}_${x < 0 ? 'l' : 'r'}`;
+      steerPivot.add(spinPivot);
+
+      // Tire cylinder oriented along X axis
+      const tireGeo = new THREE.CylinderGeometry(radius, radius, width, 24);
+      tireGeo.rotateZ(Math.PI / 2);
+      const tire = new THREE.Mesh(tireGeo, tireMat);
+      tire.name = 'procedural_wheel_tire';
+      tire.castShadow = true;
+      tire.receiveShadow = true;
+      spinPivot.add(tire);
+
+      // Recessed alloy barrel / brake disc backing
+      const innerGeo = new THREE.CylinderGeometry(radius * 0.72, radius * 0.72, width + 0.015, 20);
+      innerGeo.rotateZ(Math.PI / 2);
+      const inner = new THREE.Mesh(innerGeo, darkMetalMat);
+      inner.name = 'procedural_wheel_inner';
+      spinPivot.add(inner);
+
+      // Outer lip rim ring on visible face
+      const sideSign = x < 0 ? -1 : 1;
+      const rimRingGeo = new THREE.TorusGeometry(radius * 0.68, radius * 0.065, 10, 22);
+      rimRingGeo.rotateY(Math.PI / 2);
+      const rimRing = new THREE.Mesh(rimRingGeo, rimMat);
+      rimRing.name = 'procedural_wheel_rim';
+      rimRing.position.x = sideSign * (width * 0.44);
+      spinPivot.add(rimRing);
+
+      // Center hub cap
+      const hubGeo = new THREE.CylinderGeometry(radius * 0.2, radius * 0.2, width + 0.045, 12);
+      hubGeo.rotateZ(Math.PI / 2);
+      const hub = new THREE.Mesh(hubGeo, rimMat);
+      hub.name = 'procedural_wheel_hub';
+      spinPivot.add(hub);
+
+      // 5 sporty spokes
+      const spokeGeo = new THREE.BoxGeometry(0.04, radius * 0.56, radius * 0.14);
+      this.extraDisposables.push(tireGeo, innerGeo, rimRingGeo, hubGeo, spokeGeo);
+      for (let s = 0; s < 5; s++) {
+        const spoke = new THREE.Mesh(spokeGeo, rimMat);
+        spoke.name = 'procedural_wheel_spoke';
+        const angle = (s / 5) * Math.PI * 2;
+        spoke.position.set(
+          sideSign * (width * 0.45),
+          Math.cos(angle) * radius * 0.36,
+          Math.sin(angle) * radius * 0.36
+        );
+        spoke.rotation.x = -angle;
+        spinPivot.add(spoke);
+      }
+
+      // Brake caliper accent (stays stationary on steerPivot)
+      const calGeo = new THREE.BoxGeometry(width * 0.55, radius * 0.32, radius * 0.22);
+      const caliper = new THREE.Mesh(calGeo, caliperMat);
+      caliper.name = 'procedural_wheel_caliper';
+      caliper.position.set(sideSign * (width * 0.12), radius * 0.26, -radius * 0.32);
+      steerPivot.add(caliper);
+      this.extraDisposables.push(calGeo);
+
+      this.wheelSpinPivots.push(spinPivot);
+      if (isFront) {
+        this.frontWheelSteerPivots.push(steerPivot);
+      }
+    };
+
+    buildWheel(-spec.frontHalfTrack, spec.frontZ, spec.frontRadius, spec.frontWidth, true);
+    buildWheel(spec.frontHalfTrack, spec.frontZ, spec.frontRadius, spec.frontWidth, true);
+    buildWheel(-spec.rearHalfTrack, spec.rearZ, spec.rearRadius, spec.rearWidth, false);
+    buildWheel(spec.rearHalfTrack, spec.rearZ, spec.rearRadius, spec.rearWidth, false);
+  }
+
+  private setupWheels(
+    clonedRoot: THREE.Object3D,
+    carSize: THREE.Vector3,
+    wheelMeshNames?: readonly string[]
+  ): void {
     const candidates: THREE.Object3D[] = [];
     const matchedSet = new Set<THREE.Object3D>();
+    const explicitSet = wheelMeshNames && wheelMeshNames.length > 0 ? new Set(wheelMeshNames) : null;
 
     clonedRoot.traverse((obj) => {
       if (obj === clonedRoot || !obj.name) return;
-      if (!WHEEL_NAME_RE.test(obj.name) || SPARE_NAME_RE.test(obj.name)) return;
+      const explicitMatch = explicitSet?.has(obj.name) ?? false;
+      const regexMatch = WHEEL_NAME_RE.test(obj.name) && !SPARE_NAME_RE.test(obj.name);
+      if (!explicitMatch && !regexMatch) return;
 
       let ancestor = obj.parent;
       while (ancestor && ancestor !== clonedRoot) {

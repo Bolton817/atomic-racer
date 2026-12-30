@@ -62,6 +62,18 @@ export const STARTER_CAR_SPECS: CarSpecs = {
 
 export type CarTier = 1 | 2 | 3 | 4;
 
+export interface ProceduralWheelSpec {
+  frontZ: number;
+  rearZ: number;
+  frontHalfTrack: number;
+  rearHalfTrack: number;
+  frontRadius: number;
+  rearRadius: number;
+  frontWidth: number;
+  rearWidth: number;
+  bodyLiftY: number;
+}
+
 export interface CarDefinition {
   id: string;
   name: string;
@@ -70,6 +82,9 @@ export interface CarDefinition {
   price: number;
   specs: CarSpecs;
   rotationOffsetY?: number;
+  stripMeshesMaxYBelow?: number;
+  wheelMeshNames?: readonly string[];
+  proceduralWheels?: ProceduralWheelSpec;
 }
 
 export interface UpgradeLevels {
@@ -160,6 +175,7 @@ export interface TrackTheme {
   asphaltBase: string;
   asphaltRoughness: number;
   asphaltMetalness: number;
+  roadStyle?: 'highway' | 'city_street' | 'f1_street' | 'dubai_boulevard';
   laneColor: string;
   shoulderColor: string;
   barrierColor: string;
@@ -212,6 +228,7 @@ export interface SaveData {
 export const SAVE_STORAGE_KEY = 'atomicracer_save';
 
 export type RaceState = 'COUNTDOWN' | 'RACING' | 'FINISHED';
+export type CelebrationTier = 'gold' | 'podium' | 'finish';
 
 export interface MinimapOpponent {
   id: string;
@@ -257,6 +274,7 @@ export interface RaceSnapshot {
   cash: number;
   opponents: MinimapOpponent[];
   result: RaceResult | null;
+  finishElapsedSec: number;
 }
 
 export interface TrackSample {

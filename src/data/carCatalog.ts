@@ -1,5 +1,7 @@
 import { STARTER_CAR_SPECS, type CarDefinition } from '../types/game';
 
+export const INITIAL_UNLOCKED_CAR_IDS: readonly string[] = ['hatchback', 'jeep'];
+
 export const CAR_CATALOG: readonly CarDefinition[] = [
   // Tier 1 — Starter & Street Utility
   {
@@ -10,6 +12,22 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
     price: 0,
     rotationOffsetY: Math.PI,
     specs: { ...STARTER_CAR_SPECS },
+  },
+  {
+    id: 'jeep',
+    name: 'Jeep',
+    modelPath: '/models/cars/Jeep by Zsky - AcSdGGrgYP.glb',
+    tier: 1,
+    price: 0,
+    rotationOffsetY: Math.PI,
+    specs: {
+      maxSpeed: 216,
+      acceleration: 14.8,
+      gripFactor: 1.06,
+      brakingForce: 27,
+      nitroBoost: 1.34,
+      nitroCapacity: 4.8,
+    },
   },
   {
     id: 'buggy',
@@ -25,22 +43,6 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
       brakingForce: 26.5,
       nitroBoost: 1.35,
       nitroCapacity: 4.6,
-    },
-  },
-  {
-    id: 'jeep',
-    name: 'Jeep',
-    modelPath: '/models/cars/Jeep by Zsky - AcSdGGrgYP.glb',
-    tier: 1,
-    price: 28000,
-    rotationOffsetY: Math.PI,
-    specs: {
-      maxSpeed: 216,
-      acceleration: 14.8,
-      gripFactor: 1.06,
-      brakingForce: 27,
-      nitroBoost: 1.34,
-      nitroCapacity: 4.8,
     },
   },
   {
@@ -83,7 +85,7 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
     modelPath: '/models/cars/Humvee by madtrollstudio - Ebryot9iKM.glb',
     tier: 2,
     price: 62000,
-    rotationOffsetY: Math.PI / 2,
+    rotationOffsetY: -Math.PI / 2,
     specs: {
       maxSpeed: 226,
       acceleration: 15.6,
@@ -179,16 +181,27 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
   // Tier 4 — Hyper & Legends
   {
     id: 'dominus_v2',
-    name: 'Dominus Body v2',
+    name: 'Dominus',
     modelPath: '/models/cars/Dominus Body v2 by Max M83 - 1Gvsbc72Alm.glb',
     tier: 4,
     price: 195000,
-    rotationOffsetY: 2.543,
+    rotationOffsetY: 2.5569,
+    proceduralWheels: {
+      frontZ: -0.94,
+      rearZ: 1.4,
+      frontHalfTrack: 0.93,
+      rearHalfTrack: 0.94,
+      frontRadius: 0.33,
+      rearRadius: 0.35,
+      frontWidth: 0.27,
+      rearWidth: 0.31,
+      bodyLiftY: 0.13,
+    },
     specs: {
       maxSpeed: 274,
       acceleration: 19.2,
-      gripFactor: 1.22,
-      brakingForce: 32,
+      gripFactor: 1.24,
+      brakingForce: 32.5,
       nitroBoost: 1.4,
       nitroCapacity: 5.6,
     },
@@ -200,10 +213,21 @@ export const CAR_CATALOG: readonly CarDefinition[] = [
     tier: 4,
     price: 220000,
     rotationOffsetY: Math.PI,
+    stripMeshesMaxYBelow: -0.62,
+    wheelMeshNames: [
+      'group951975016',
+      'group1410390311',
+      'group102458130',
+      'group1382686687',
+      'mesh951975016',
+      'mesh1410390311',
+      'mesh102458130',
+      'mesh1382686687',
+    ],
     specs: {
       maxSpeed: 278,
       acceleration: 19.6,
-      gripFactor: 1.2,
+      gripFactor: 1.22,
       brakingForce: 32.5,
       nitroBoost: 1.41,
       nitroCapacity: 5.8,
